@@ -1,0 +1,198 @@
+# Local Vault
+
+A **100% offline, single-user private Reddit-style Android app** built with Kotlin, Jetpack Compose (Material 3 Dark Mode), Room, AndroidX Media3, and Biometric/PIN security.
+
+Save videos, animated GIFs, multi-photo galleries, web links, and Markdown notes inside private sandboxed communities—completely hidden from Android's Gallery/MediaStore and **strictly free of any network permissions**.
+
+---
+
+## Strict Offline & Privacy Guarantees
+
+- **Zero Network Permissions:** Both `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` are explicitly stripped in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) with `tools:node="remove"` (preventing transitive injection from libraries like Media3).
+- **Zero Cloud / Analytics / Trackers:** No Retrofit, OkHttp, Coil 2.x, Firebase, Crashlytics, or login systems.
+- **Hidden Sandboxed Storage:** All media lives under `context.filesDir/` with randomized UUID filenames and `.nomedia` files:
+  - `vault_videos/` — saved videos (MP4 and imported video formats)
+  - `vault_images/` — saved images and animated GIFs (native `ImageDecoder` / `BitmapFactory`)
+  - `vault_thumbs/` — auto-extracted JPEG video thumbnails (≤ 720 px)
+  - `vault_avatars/` — custom community profile pictures (DPs)
+- **No Auto-Backup:** `android:allowBackup="false"` prevents Android from syncing app data to cloud backups.
+- **Screen Capture Protection:** `WindowManager.LayoutParams.FLAG_SECURE` is unconditionally enforced on `MainActivity` and `ShareReceiverActivity` to block screenshots, screen recording, and Recents previews.
+- **Encrypted Credentials & History:** Real PIN, optional Decoy PIN (salted PBKDF2WithHmacSHA256, 120,000 iterations), lock preferences, cooldown timestamp, and recent search history (last 8 queries) are stored inside `EncryptedSharedPreferences` backed by Android Keystore (`AES256_GCM` / `AES256_SIV`).
+
+### Final Merged Release Permissions
+The merged release manifest declares **only**:
+- `android.permission.USE_BIOMETRIC`
+- `android.permission.USE_FINGERPRINT`
+- `com.localvault.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`
+
+---
+
+## Key Features
+
+- **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), Decoy Mode visibility toggles, and color-coded flairs.
+- **4 Post Types:**
+  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), one active player at a time, auto-pause/release on scroll/navigation/background, seek bar, mute toggle, playback speed (`1x–2x`), orientation-aware fullscreen player, **offline Media3 Transformer video trimmer**, and single-file export.
+  - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
+  - `LINK`: Auto-prepends `https://`, extracts domain badges, opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
+  - `TEXT`: Lightweight native Compose Markdown renderer with **8-line feed collapse** (`Show more` / `Show less`), zero WebView overhead.
+- **Universal Swipe Mode (`SwipePostsScreen`):** Vertical TikTok/Reels-style pager respecting active community/flair/search filters with quick-filter chips (`All`, `Videos`, `Photos`, `Links/Text`), auto-play/auto-release videos, horizontal carousel swiping, reader cards for links/text, and quick actions.
+- **Rich Markdown & Timestamped Notes:**
+  - Renders `# H1`, `## H2`, `### H3`, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `code` ``, bullet lists (`- `), numbered lists (`1. `), checklists (`- [ ]` / `- [x]`), and clickable `http://` / `https://` links.
+  - Compact horizontal **Markdown Toolbar** (`H`, `B`, `I`, `S`, `</>`, `•`, `1.`, `☑`) appears directly above the keyboard in Create Post and Post Detail.
+  - Pin personal notes to exact video playback timestamps (`[01:23]`) to seek on tap, with **1-level nested replies**.
+- **Drafts & Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`):**
+  - Save unfinished posts as drafts (excluded from feeds/counts/duplicate checks) with a **Save Draft / Discard / Cancel** prompt on Back and a **Drafts** selector at the top of Create Post.
+  - Lightweight translucent `ShareReceiverActivity` supports write-only Quick-Save for `text/plain`, `video/*`, and single/multiple `image/*` (with a toggle for `"1 multi-photo post"` vs `"separate posts"`), plus optional `"Delete original file after saving"`.
+- **Bulk Multi-Select Management:** Long-press any card in Home, Community Detail, or Saved to enter selection mode with **Select All**, **Move to Community**, **Change Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** (with full disk cleanup).
+- **Security & Disguise:**
+  - 4–6 digit PIN + Biometric unlock with configurable auto-lock timeout, **One-Tap Panic Lock**, optional **Instant Lock on Screen Off** (`ACTION_SCREEN_OFF`), and a persistent **30-second cooldown after 5 consecutive wrong PIN attempts**.
+  - **Decoy / Guest PIN Mode:** Separate same-length PIN showing only communities flagged `isDecoyVisible = true` while hiding decoy/backup controls in Settings.
+  - **App Icon & Name Disguise:** 4 `<activity-alias>` launcher entries (`Local Vault`, `Calculator`, `Quick Notes`, `Files`) switched via `PackageManager` with automatic vault lock.
+- **Offline `.zip` Backup & Restore:** Packages the WAL-checkpointed Room SQLite database plus `vault_videos/`, `vault_images/`, `vault_thumbs/`, and `vault_avatars/` into a single Storage Access Framework `.zip` archive (with Zip Slip protection and SQLite header validation on restore).
+
+---
+
+## Version History (v1.0 → v1.3)
+
+### v1.3.0 (`versionCode = 4`) — Bulk Management, Video Trimming & Smart Filtering
+- **Long-Press Bulk Multi-Select Mode** across `HomeFeedScreen`, `CommunityDetailScreen`, and `SavedScreen` with card checkboxes, `BackHandler` exit, and contextual top action bar (**Select All**, **Move to Community**, **Change Flair** / **Remove Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** with cascading media file cleanup).
+- **Offline Video Trimmer (`VideoTrimScreen`)** powered by AndroidX `media3-transformer:1.6.1`:
+  - Live ExoPlayer preview looping between `RangeSlider` start/end timestamps.
+  - Export progress indicator with cancel support and temp-file cleanup.
+  - **Replace** current video (re-extracts duration, dimensions, JPEG thumbnail, and SHA-256 hash; deletes old files) or **Save New** post.
+  - Accessible from the overflow menu on `VIDEO` posts and the cut action in `PostDetailScreen`.
+- **Post-Type Quick Filter (`All`, `Videos`, `Photos`, `Links`, `Text`)** added to the single-row 40.dp filter strip on `HomeFeedScreen` and `CommunityDetailScreen`.
+- **Instant Screen-Off Lock** toggle in Settings (`ACTION_SCREEN_OFF` broadcast receiver, registered non-exported on API 33+).
+- **30-Second PIN Cooldown** after 5 consecutive wrong PIN attempts (persisted in `EncryptedSharedPreferences` so app restarts cannot bypass it), disabling the keypad with a live countdown banner and remaining-attempts indicator.
+- Expanded Windows `ReadOnly` safeguard (`clearWindowsReadOnlyBuildDirs`) to also clear `app/build/kotlin` before Kotlin compilation.
+- Room database schema unchanged at **v6** (all existing user data preserved).
+
+### v1.2.0 (`versionCode = 3`) — Editor UX, Drafts & Community Avatars
+- **Keyboard Overlap Fix (`CreatePostScreen` & `PostDetailScreen`):** Added `Modifier.navigationBarsPadding().imePadding()` and introduced `MarkdownOutlinedTextField` (Material 3 `OutlinedTextFieldDefaults.DecorationBox` backed by `BasicTextField`) with exact `TextLayoutResult` cursor tracking via `BringIntoViewRequester`.
+- **Extended Markdown Renderer & Toolbar:** Added `# H1`, `## H2`, `### H3`, `~~strikethrough~~`, and `1. ` numbered lists alongside bold, italic, code, bullets, checklists, and clickable links, plus a compact horizontal `MarkdownToolbar` above the keyboard when Body Text or Notes is focused.
+- **Save as Draft / Discard Prompt:** Added `isDraft` to `PostEntity` (excluded from feeds, counts, and duplicate detection), a **Drafts** selector bar at the top of `CreatePostScreen` to resume/delete saved drafts, and a **Save Draft / Discard / Cancel** dialog on Back.
+- **Community Profile Pictures (DPs):** Added `avatarPath` to `CommunityEntity`, stored privately under `filesDir/vault_avatars/` (`.nomedia`), integrated into `.zip` Backup/Restore and orphan cleanup, with avatar pick/remove controls in Create/Edit Community and circular icons across `CommunityPill`, `CommunitiesScreen`, `CommunityDetailScreen`, `PostDetailScreen`, and `SwipePostsScreen`.
+- **Feed Polish:** Tapping the already-selected **Home** or **Saved** bottom tab smoothly scrolls back to the top; `TEXT` posts exceeding **8 lines** collapse in the feed with a `"Show more"` / `"Show less"` toggle.
+- **Room Migration `5 → 6`:** Added `communities.avatarPath`, `posts.isDraft`, and `index_posts_isDraft`.
+
+### v1.1.0 (`versionCode = 2`) — Privacy, Disguise & Organization
+- **App Icon & Name Disguise:** Added 4 `<activity-alias>` entries (`DefaultAlias` / `Local Vault`, `CalculatorAlias` / `Calculator`, `NotesAlias` / `Quick Notes`, `FilesAlias` / `Files`) toggled safely via `PackageManager.setComponentEnabledSetting(..., DONT_KILL_APP)` with immediate auto-lock on switch.
+- **Decoy / Guest PIN Mode:** Added optional same-length Decoy PIN (PBKDF2-hashed) and `communities.isDecoyVisible`, scoping Home, Communities, Saved, Search, and Swipe Mode to guest-visible communities while hiding decoy and backup options in Settings.
+- **One-Tap Panic Lock:** Lock icon button in `HomeFeedScreen` and `CommunityDetailScreen` top bars to immediately stop video playback and lock the vault.
+- **Pin Posts to Top:** Added `posts.isPinned` with `"Pin to Top"` / `"Unpin"` overflow action and pinned badge on cards.
+- **Duplicate Link & Media Detector:** Added SHA-256 `posts.contentHash` (computed in a single streaming pass during import) and normalized URL checks, warning before saving duplicates.
+- **Smarter Random Unwatched Picker:** Shuffle button on `SavedScreen` picks an unwatched bookmarked post first, falling back to any unwatched post across the visible vault (with snackbar notification) before showing `"All caught up!"`.
+- **Polish Fixes:** Filtered raw hash/UUID auto-generated filenames on shared/imported media (leaving titles blank and hiding blank title blocks, or `"Gallery (N)"` for multi-photo posts), and added smooth `Crossfade` transition over `VaultBackground` when unlocking into Full or Decoy Mode.
+- **Room Migration `4 → 5`:** Added `communities.isDecoyVisible`, `posts.isPinned`, `posts.contentHash`, and `index_posts_contentHash`.
+
+### v1.0.0 (`versionCode = 1`) — Initial Offline Vault
+- **Core App Architecture:** 100% Kotlin, Jetpack Compose (Material 3 Dark Mode), MVVM, Coroutines/StateFlow, manual DI (`AppContainer`), Room (`local_vault.db`), Media3 ExoPlayer, Biometric + `EncryptedSharedPreferences`, strict zero-internet manifest, and `FLAG_SECURE`.
+- **Initial Features:** Communities & color-coded flairs, `VIDEO` / `LINK` / `TEXT` posts, inline single-active video player, orientation-aware fullscreen player, auto-prepend `https://` URL parser, timestamped personal notes, translucent `ACTION_SEND` Quick-Save Share Sheet, optional `"Delete original file after saving"`, storage stats + orphan cleanup, and offline `.zip` Backup/Restore.
+- **Major Pre-1.0 Milestones & Schema Upgrades:**
+  - `1 → 2`: Added `IMAGE` / animated GIF support (`vault_images/`, `localImagePath`, `mimeType`), batch `ACTION_SEND_MULTIPLE` share, single-media `"Save to Device"` export, and vertical Swipe mode.
+  - `2 → 3`: Normalized `post_media` table (`PostMediaEntity`) for multi-photo carousel posts (`HorizontalPager`, `1 / N` badge, pinch-to-zoom, `"Save Current Image"`, `"Save All as ZIP"`), batch share mode toggle, and universal `SwipePostsScreen`.
+  - `3 → 4`: Dynamic clamped portrait/landscape video aspect ratios (`videoWidth`, `videoHeight`), native Compose Markdown + clickable URLs, 1-level nested note replies (`post_notes.parentNoteId`), and encrypted recent search history (max 8 queries).
+  - UI overhaul: Compact 4-item bottom nav bar (`Home`, `Communities`, `+ Create` pill, `Saved`), collapsible `enterAlwaysScrollBehavior()` top bar, single slim 40.dp filter strip, and edge-to-edge feed cards with `1.dp` dividers.
+  - R8 minification, resource shrinking, ProGuard rules, and local release signing configuration.
+
+---
+
+## Tech Stack
+
+| Layer | Technology / Library | Version |
+| --- | --- | --- |
+| Language & UI | Kotlin / Jetpack Compose BOM (Material 3) | `2.2.10` / `2025.05.00` |
+| Build | Android Gradle Plugin / KSP | `9.1.1` / `2.3.5` |
+| SDK Targets | `minSdk = 26` (Android 8.0), `targetSdk = 36`, `compileSdk = 36.1` | — |
+| Navigation | `androidx.navigation:navigation-compose` | `2.9.0` |
+| Persistence | Room (`runtime`, `ktx`, `compiler`, `testing`) | `2.7.0` |
+| Media & Editing | AndroidX Media3 (`exoplayer`, `ui`, `transformer`) | `1.6.1` |
+| Security | `androidx.biometric` / `androidx.security:security-crypto` | `1.1.0` / `1.1.0-alpha06` |
+| Async & Tests | Kotlinx Coroutines / JUnit 4 | `1.10.2` / `4.13.2` |
+
+---
+
+## Room Schema Progression
+
+Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalVaultDatabase/`](app/schemas/com.localvault.app.data.local.db.LocalVaultDatabase/):
+
+| Schema | Migration | Key Changes |
+| --- | --- | --- |
+| `v1` | — | `communities`, `flairs`, `posts`, `post_notes` |
+| `v2` | `1 → 2` | `posts.localImagePath`, `posts.mimeType` |
+| `v3` | `2 → 3` | New `post_media` table (cascading FK) + single-image backfill |
+| `v4` | `3 → 4` | `posts.videoWidth`, `posts.videoHeight`, `post_notes.parentNoteId` (table rebuild w/ FK) |
+| `v5` | `4 → 5` | `communities.isDecoyVisible`, `posts.isPinned`, indexed `posts.contentHash` |
+| `v6` | `5 → 6` | `communities.avatarPath`, indexed `posts.isDraft` |
+
+---
+
+## Project Structure
+
+```text
+app/src/main/java/com/localvault/app/
+├── data/
+│   ├── local/db/          # Entities, DAOs, TypeConverters, Models, LocalVaultDatabase & Migrations
+│   ├── repository/        # VaultRepository (decoy-aware queries, bulk ops), BackupRepository (.zip)
+│   ├── security/          # AppLockManager, AppDisguiseManager, PinCrypto, SecurePreferences, LockTimeoutOption
+│   └── storage/           # MediaStorageManager, ThumbnailGenerator, OriginalFileDeleter, UrlMetadataParser, FormatUtils
+├── di/                    # AppContainer (manual DI)
+└── ui/
+    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaCarousel, VideoPlayer, PinPad
+    ├── navigation/        # LocalVaultApp NavHost & compact 4-item bottom bar
+    ├── screens/
+    │   ├── communities/   # CommunitiesScreen, CommunityDetailScreen
+    │   ├── create/        # CreatePostScreen (drafts, media pickers, Markdown editor)
+    │   ├── detail/        # PostDetailScreen (timestamped notes & nested replies)
+    │   ├── feed/          # HomeFeedScreen (search, history, filters, bulk actions)
+    │   ├── lock/          # PinSetupScreen & LockScreen (cooldown & biometrics)
+    │   ├── player/        # FullscreenPlayerScreen, SwipePostsScreen, VideoTrimScreen
+    │   ├── saved/         # SavedScreen (Watch Later, smart random picker, bulk actions)
+    │   └── settings/      # SettingsScreen (security, disguise, storage, .zip backup/restore)
+    └── theme/             # Dark Material 3 color palette & typography
+```
+
+---
+
+## Building From Source
+
+### Prerequisites
+- Android Studio (with JDK 17+ / JBR)
+- Android SDK `36` (`minSdk 26`, `targetSdk 36`)
+
+### Debug Build
+```bash
+./gradlew :app:assembleDebug
+```
+
+### Unit Tests
+```bash
+./gradlew :app:testDebugUnitTest
+```
+Includes unit tests for:
+- `FormatUtilsTest` (4 tests — duration, relative time, formatting, hash/UUID filename filtering)
+- `MarkdownParserTest` (4 tests — headings, bold/italic/strikethrough/code, lists, checklists, links, toolbar helpers)
+- `PinCryptoTest` (3 tests — PBKDF2 hashing, verification, validation)
+- `UrlMetadataParserTest` (4 tests — `https://` auto-prepend, domain extraction, safe schemes, shared text parsing)
+
+### Signed Release Build
+Release signing credentials are **not** committed to Git (ignored via `.gitignore`). To build your own signed release APK:
+
+1. Generate a keystore locally (example):
+   ```bash
+   keytool -genkeypair -v -keystore keystore/local-vault-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias localvault
+   ```
+2. Create `keystore.properties` in the project root:
+   ```properties
+   storeFile=keystore/local-vault-release.jks
+   storePassword=YOUR_STORE_PASSWORD
+   keyAlias=localvault
+   keyPassword=YOUR_KEY_PASSWORD
+   ```
+3. Compile the minified release APK:
+   ```bash
+   ./gradlew :app:assembleRelease
+   ```
+   Output: `app/build/outputs/apk/release/app-release.apk`
+
+> **Windows Note:** `app/build.gradle.kts` includes a `clearWindowsReadOnlyBuildDirs` task that clears the DOS `ReadOnly` attribute inside `app/build/` sub-directories before build/test/compile tasks to avoid `Unable to delete directory` errors when the project lives inside `Downloads/`.

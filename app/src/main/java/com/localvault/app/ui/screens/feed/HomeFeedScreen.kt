@@ -1,0 +1,849 @@
+package com.localvault.app.ui.screens.feed
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.FlairEntity
+import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostMediaEntity
+import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SortOrder
+import com.localvault.app.data.repository.VaultRepository
+import com.localvault.app.data.security.SecurePreferences
+import com.localvault.app.data.storage.FormatUtils
+import com.localvault.app.ui.components.BulkChangeFlairDialog
+import com.localvault.app.ui.components.BulkMoveCommunityDialog
+import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.ConfirmActionDialog
+import com.localvault.app.ui.components.EmptyVaultState
+import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.PostCard
+import com.localvault.app.ui.components.PostTypeFilterPill
+import com.localvault.app.ui.components.VaultMediaExporter
+import com.localvault.app.ui.theme.VaultBackground
+import com.localvault.app.ui.theme.VaultBorder
+import com.localvault.app.ui.theme.VaultPrimary
+import com.localvault.app.ui.theme.VaultSurface
+import com.localvault.app.ui.theme.VaultSurfaceVariant
+import com.localvault.app.ui.theme.VaultTextPrimary
+import com.localvault.app.ui.theme.VaultTextSecondary
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class FeedFilterState(
+    val searchQuery: String = "",
+    val communityId: Long? = null,
+    val flairId: Long? = null,
+    val postType: PostType? = null,
+    val sortOrder: SortOrder = SortOrder.NEWEST,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HomeFeedViewModel(
+    private val repository: VaultRepository,
+    private val securePreferences: SecurePreferences,
+) : ViewModel() {
+    private val _filter = MutableStateFlow(FeedFilterState())
+    val filter: StateFlow<FeedFilterState> = _filter.asStateFlow()
+
+    private val _recentSearches = MutableStateFlow(securePreferences.getRecentSearches())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val flairs: StateFlow<List<FlairEntity>> = _filter
+        .flatMapLatest { state ->
+            if (state.communityId != null) {
+                repository.observeFlairsByCommunity(state.communityId)
+            } else {
+                repository.observeAllFlairs()
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val posts: StateFlow<List<PostCardItem>> = _filter
+        .flatMapLatest { state ->
+            repository.observeFeed(
+                searchQuery = state.searchQuery,
+                communityId = state.communityId,
+                flairId = state.flairId,
+                onlyBookmarked = false,
+                onlyUnwatched = false,
+                sortOrder = state.sortOrder,
+                postType = state.postType,
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val mediaMap: StateFlow<Map<Long, List<PostMediaEntity>>> = repository.observeAllPostMediaMap()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> =
+        repository.effectiveMediaList(post, map)
+
+    fun setSearchQuery(query: String) {
+        _filter.value = _filter.value.copy(searchQuery = query)
+    }
+
+    fun commitSearchQuery(query: String = _filter.value.searchQuery) {
+        val cleaned = query.trim()
+        if (cleaned.isNotEmpty()) {
+            _recentSearches.value = securePreferences.addRecentSearch(cleaned)
+        }
+    }
+
+    fun applyRecentSearch(query: String) {
+        _filter.value = _filter.value.copy(searchQuery = query)
+        _recentSearches.value = securePreferences.addRecentSearch(query)
+    }
+
+    fun clearRecentSearches() {
+        securePreferences.clearRecentSearches()
+        _recentSearches.value = emptyList()
+    }
+
+    fun selectCommunity(communityId: Long?) {
+        _filter.value = _filter.value.copy(communityId = communityId, flairId = null)
+    }
+
+    fun selectFlair(flairId: Long?) {
+        val current = _filter.value
+        val next = if (current.flairId == flairId) null else flairId
+        _filter.value = current.copy(flairId = next)
+    }
+
+    fun setSortOrder(order: SortOrder) {
+        _filter.value = _filter.value.copy(sortOrder = order)
+    }
+
+    fun setPostType(type: PostType?) {
+        _filter.value = _filter.value.copy(postType = type)
+    }
+
+    fun bulkMoveToCommunity(postIds: Set<Long>, communityId: Long) {
+        viewModelScope.launch { repository.bulkMoveToCommunity(postIds, communityId) }
+    }
+
+    fun bulkSetFlair(postIds: Set<Long>, flairId: Long?) {
+        viewModelScope.launch { repository.bulkSetFlair(postIds, flairId) }
+    }
+
+    fun bulkSetWatched(postIds: Set<Long>, isWatched: Boolean) {
+        viewModelScope.launch { repository.bulkSetWatched(postIds, isWatched) }
+    }
+
+    fun bulkSetBookmarked(postIds: Set<Long>, isBookmarked: Boolean) {
+        viewModelScope.launch { repository.bulkSetBookmarked(postIds, isBookmarked) }
+    }
+
+    fun bulkDeletePosts(postIds: Set<Long>) {
+        viewModelScope.launch { repository.bulkDeletePosts(postIds) }
+    }
+
+    fun toggleWatched(post: PostCardItem) {
+        viewModelScope.launch { repository.setWatched(post.id, !post.isWatched) }
+    }
+
+    fun toggleBookmarked(post: PostCardItem) {
+        viewModelScope.launch { repository.setBookmarked(post.id, !post.isBookmarked) }
+    }
+
+    fun togglePinned(post: PostCardItem) {
+        viewModelScope.launch { repository.setPinned(post.id, !post.isPinned) }
+    }
+
+    fun deletePost(postId: Long) {
+        viewModelScope.launch { repository.deletePost(postId) }
+    }
+
+    fun resolveMediaFile(relativePath: String?) = repository.resolveMediaFile(relativePath)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeFeedScreen(
+    viewModel: HomeFeedViewModel,
+    scrollToTopTrigger: Int = 0,
+    onOpenPost: (Long) -> Unit,
+    onEditPost: (Long) -> Unit,
+    onTrimVideo: (Long) -> Unit = {},
+    mediaExporter: VaultMediaExporter,
+    onActiveCommunityChanged: (Long?) -> Unit,
+    onOpenSwipePosts: (communityId: Long?, flairId: Long?, searchQuery: String, sortOrder: SortOrder) -> Unit,
+    onOpenFullscreen: (postId: Long, positionMs: Long, speed: Float, muted: Boolean) -> Unit,
+    onOpenCommunity: (Long) -> Unit,
+    onOpenSettings: () -> Unit,
+    onPanicLock: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val listState = rememberLazyListState()
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    val filter by viewModel.filter.collectAsState()
+    val communities by viewModel.communities.collectAsState()
+    val flairs by viewModel.flairs.collectAsState()
+    val posts by viewModel.posts.collectAsState()
+    val mediaMap by viewModel.mediaMap.collectAsState()
+    val recentSearches by viewModel.recentSearches.collectAsState()
+
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var searchExpanded by remember { mutableStateOf(filter.searchQuery.isNotEmpty()) }
+    var searchFocused by remember { mutableStateOf(false) }
+    var communityMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkFlairDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    val selectionMode = selectedIds.isNotEmpty()
+
+    BackHandler(enabled = selectionMode) {
+        selectedIds = emptySet()
+    }
+
+    val videoController = remember { FeedVideoController(context, scope) }
+    val playbackState by videoController.state.collectAsState()
+
+    LaunchedEffect(filter.communityId) {
+        onActiveCommunityChanged(filter.communityId)
+    }
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    // Pause and release player when leaving screen or backgrounding
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+                videoController.stopAndRelease()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            videoController.stopAndRelease()
+        }
+    }
+
+    // Automatically stop & release inline video when its card scrolls off-screen
+    LaunchedEffect(listState, playbackState.activePostId) {
+        val activeId = playbackState.activePostId ?: return@LaunchedEffect
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.any { it.key == activeId }
+        }
+            .distinctUntilChanged()
+            .collect { isVisible ->
+                if (!isVisible) {
+                    videoController.stopAndRelease()
+                }
+            }
+    }
+
+    val selectedCommunity = communities.firstOrNull { it.id == filter.communityId }
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = VaultBackground,
+        topBar = {
+            if (selectionMode) {
+                BulkSelectionTopBar(
+                    selectedCount = selectedIds.size,
+                    allSelected = posts.isNotEmpty() && selectedIds.size == posts.size,
+                    onClose = { selectedIds = emptySet() },
+                    onSelectAllToggle = {
+                        selectedIds = if (selectedIds.size == posts.size) emptySet() else posts.map { it.id }.toSet()
+                    },
+                    onMoveToCommunity = { showBulkMoveDialog = true },
+                    onChangeFlair = { showBulkFlairDialog = true },
+                    onMarkWatched = { watched ->
+                        viewModel.bulkSetWatched(selectedIds, watched)
+                        selectedIds = emptySet()
+                    },
+                    onSetBookmarked = { bookmarked ->
+                        viewModel.bulkSetBookmarked(selectedIds, bookmarked)
+                        selectedIds = emptySet()
+                    },
+                    onDeleteSelected = { showBulkDeleteDialog = true },
+                )
+            } else {
+            TopAppBar(
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = VaultBackground,
+                    scrolledContainerColor = VaultSurface,
+                    titleContentColor = VaultTextPrimary,
+                ),
+                title = {
+                    Text(
+                        text = "Local Vault",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            videoController.stopAndRelease()
+                            onOpenSwipePosts(
+                                filter.communityId,
+                                filter.flairId,
+                                filter.searchQuery,
+                                filter.sortOrder,
+                            )
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SmartDisplay,
+                            contentDescription = "Swipe Posts",
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (searchExpanded && filter.searchQuery.isNotEmpty()) {
+                                viewModel.setSearchQuery("")
+                            }
+                            searchExpanded = !searchExpanded
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "Search",
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            videoController.stopAndRelease()
+                            onPanicLock()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Panic lock vault",
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            videoController.stopAndRelease()
+                            onOpenSettings()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                        )
+                    }
+                },
+            )
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
+        ) {
+            AnimatedVisibility(visible = searchExpanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = filter.searchQuery,
+                        onValueChange = viewModel::setSearchQuery,
+                        placeholder = { Text("Search titles, notes, or domains…") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (filter.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                viewModel.commitSearchQuery()
+                                keyboardController?.hide()
+                            },
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = VaultSurface,
+                            unfocusedContainerColor = VaultSurface,
+                            focusedBorderColor = VaultPrimary,
+                            unfocusedBorderColor = VaultBorder,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .onFocusChanged { searchFocused = it.isFocused },
+                    )
+
+                    AnimatedVisibility(visible = (searchFocused || filter.searchQuery.isEmpty()) && recentSearches.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Recent Searches",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VaultTextSecondary,
+                                )
+                                TextButton(
+                                    onClick = viewModel::clearRecentSearches,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = "Clear History",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VaultPrimary,
+                                    )
+                                }
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(recentSearches, key = { "rs_$it" }) { query ->
+                                    AssistChip(
+                                        onClick = {
+                                            viewModel.applyRecentSearch(query)
+                                            keyboardController?.hide()
+                                        },
+                                        label = {
+                                            Text(
+                                                text = query,
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.History,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Single slim 40.dp filter strip: All ▾ community selector + active flair pills + Sort icon
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .background(VaultBackground)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box {
+                    val accent = selectedCommunity?.let { FormatUtils.parseColorOrDefault(it.accentColorHex) } ?: VaultPrimary
+                    Surface(
+                        color = if (selectedCommunity != null) accent.copy(alpha = 0.16f) else VaultSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, if (selectedCommunity != null) accent.copy(alpha = 0.55f) else VaultBorder),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { communityMenuExpanded = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (selectedCommunity != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(accent),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = selectedCommunity?.let { FormatUtils.formatCommunityName(it.name) } ?: "All",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = if (selectedCommunity != null) accent else VaultTextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Select community",
+                                tint = if (selectedCommunity != null) accent else VaultTextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = communityMenuExpanded,
+                        onDismissRequest = { communityMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "All Communities",
+                                    color = if (filter.communityId == null) VaultPrimary else VaultTextPrimary,
+                                    fontWeight = if (filter.communityId == null) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                viewModel.selectCommunity(null)
+                                communityMenuExpanded = false
+                            },
+                        )
+                        communities.forEach { community ->
+                            val cColor = FormatUtils.parseColorOrDefault(community.accentColorHex)
+                            val isSelected = filter.communityId == community.id
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = FormatUtils.formatCommunityName(community.name),
+                                        color = if (isSelected) cColor else VaultTextPrimary,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(cColor),
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.selectCommunity(community.id)
+                                    communityMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                PostTypeFilterPill(
+                    selectedType = filter.postType,
+                    onSelect = viewModel::setPostType,
+                )
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(flairs, key = { "f_${it.id}" }) { flair ->
+                        FlairChip(
+                            label = flair.label,
+                            colorHex = flair.colorHex,
+                            selected = filter.flairId == flair.id,
+                            onClick = { viewModel.selectFlair(flair.id) },
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { sortMenuExpanded = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Sort: ${filter.sortOrder.label}",
+                            tint = if (filter.sortOrder != SortOrder.NEWEST) VaultPrimary else VaultTextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                    ) {
+                        SortOrder.entries.forEach { order ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = order.label,
+                                        color = if (filter.sortOrder == order) VaultPrimary else VaultTextPrimary,
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.setSortOrder(order)
+                                    sortMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = VaultSurfaceVariant)
+
+            if (posts.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyVaultState(
+                        icon = Icons.Rounded.VideoLibrary,
+                        title = if (filter.searchQuery.isNotBlank() || filter.communityId != null || filter.flairId != null) {
+                            "No matching posts"
+                        } else {
+                            "Your vault is empty"
+                        },
+                        subtitle = if (filter.searchQuery.isNotBlank() || filter.communityId != null || filter.flairId != null) {
+                            "Try clearing filters or searching for something else."
+                        } else {
+                            "Tap + Create below to save a private video, photo, link, or note—or share directly from another app."
+                        },
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    items(posts, key = { it.id }) { post ->
+                        val postMedia = remember(post.id, mediaMap) {
+                            viewModel.effectiveMediaList(post, mediaMap)
+                        }
+                        PostCard(
+                            post = post,
+                            videoFile = if (post.postType == PostType.VIDEO) {
+                                viewModel.resolveMediaFile(post.localVideoPath)
+                            } else {
+                                null
+                            },
+                            thumbnailFile = if (post.postType == PostType.VIDEO) {
+                                viewModel.resolveMediaFile(post.thumbnailPath)
+                            } else {
+                                null
+                            },
+                            mediaItems = postMedia,
+                            resolveMediaFile = viewModel::resolveMediaFile,
+                            videoController = videoController,
+                            playbackState = playbackState,
+                            onOpenDetail = {
+                                if (selectionMode) {
+                                    selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                                } else {
+                                    videoController.stopAndRelease()
+                                    onOpenPost(post.id)
+                                }
+                            },
+                            onOpenFullscreen = { pos, speed, muted ->
+                                onOpenFullscreen(post.id, pos, speed, muted)
+                            },
+                            onToggleWatched = { viewModel.toggleWatched(post) },
+                            onToggleBookmarked = { viewModel.toggleBookmarked(post) },
+                            onTogglePinned = { viewModel.togglePinned(post) },
+                            onTrimVideo = {
+                                videoController.stopAndRelease()
+                                onTrimVideo(post.id)
+                            },
+                            selectionMode = selectionMode,
+                            isSelected = post.id in selectedIds,
+                            onLongClick = {
+                                videoController.stopAndRelease()
+                                selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                            },
+                            onEdit = {
+                                videoController.stopAndRelease()
+                                onEditPost(post.id)
+                            },
+                            onDelete = { pendingDelete = post },
+                            onSaveToDevice = { mediaExporter.saveSinglePost(post) },
+                            onSaveCurrentImage = { media, index ->
+                                mediaExporter.saveMediaItem(post.title, media, index)
+                            },
+                            onSaveAllImagesAsZip = { items ->
+                                mediaExporter.saveGalleryZip(post.title, items)
+                            },
+                            onCommunityClick = {
+                                videoController.stopAndRelease()
+                                onOpenCommunity(post.communityId)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { post ->
+        val label = post.title.ifBlank { "This post" }.let { if (post.title.isNotBlank()) "\"$it\"" else it }
+        ConfirmActionDialog(
+            title = "Delete post?",
+            message = if (post.postType == PostType.VIDEO) {
+                "$label and its saved video and thumbnail files will be permanently removed from this device."
+            } else {
+                "$label and all its notes will be permanently deleted."
+            },
+            confirmText = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                if (playbackState.activePostId == post.id) {
+                    videoController.stopAndRelease()
+                }
+                viewModel.deletePost(post.id)
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+
+    if (showBulkMoveDialog) {
+        BulkMoveCommunityDialog(
+            communities = communities,
+            selectedCount = selectedIds.size,
+            onSelect = { targetCommunityId ->
+                viewModel.bulkMoveToCommunity(selectedIds, targetCommunityId)
+                selectedIds = emptySet()
+                showBulkMoveDialog = false
+            },
+            onDismiss = { showBulkMoveDialog = false },
+        )
+    }
+
+    if (showBulkFlairDialog) {
+        val selectedPosts = posts.filter { it.id in selectedIds }
+        val commonCommunityId = selectedPosts.map { it.communityId }.distinct().singleOrNull()
+        val flairChoices = if (commonCommunityId != null) {
+            flairs.filter { it.communityId == commonCommunityId }
+        } else {
+            flairs
+        }
+        BulkChangeFlairDialog(
+            flairs = flairChoices,
+            selectedCount = selectedIds.size,
+            onSelect = { flairId ->
+                viewModel.bulkSetFlair(selectedIds, flairId)
+                selectedIds = emptySet()
+                showBulkFlairDialog = false
+            },
+            onDismiss = { showBulkFlairDialog = false },
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        ConfirmActionDialog(
+            title = "Delete ${selectedIds.size} selected post(s)?",
+            message = "All selected posts, their notes, and any saved video/image/thumbnail files will be permanently removed.",
+            confirmText = "Delete All",
+            isDestructive = true,
+            onConfirm = {
+                if (playbackState.activePostId in selectedIds) {
+                    videoController.stopAndRelease()
+                }
+                viewModel.bulkDeletePosts(selectedIds)
+                selectedIds = emptySet()
+                showBulkDeleteDialog = false
+            },
+            onDismiss = { showBulkDeleteDialog = false },
+        )
+    }
+}

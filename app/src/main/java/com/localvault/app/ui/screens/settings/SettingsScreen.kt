@@ -1,0 +1,808 @@
+package com.localvault.app.ui.screens.settings
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.PhonelinkLock
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.localvault.app.data.repository.BackupRepository
+import com.localvault.app.data.repository.VaultRepository
+import com.localvault.app.data.security.AppDisguiseManager
+import com.localvault.app.data.security.AppDisguiseOption
+import com.localvault.app.data.security.AppLockManager
+import com.localvault.app.data.security.LockTimeoutOption
+import com.localvault.app.data.security.PinCrypto
+import com.localvault.app.data.storage.FormatUtils
+import com.localvault.app.data.storage.StorageUsageStats
+import com.localvault.app.ui.components.ConfirmActionDialog
+import com.localvault.app.ui.components.LocalThumbnailCache
+import com.localvault.app.ui.theme.VaultBackground
+import com.localvault.app.ui.theme.VaultBorder
+import com.localvault.app.ui.theme.VaultPrimary
+import com.localvault.app.ui.theme.VaultSurface
+import com.localvault.app.ui.theme.VaultTextMuted
+import com.localvault.app.ui.theme.VaultTextPrimary
+import com.localvault.app.ui.theme.VaultTextSecondary
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class SettingsViewModel(
+    private val vaultRepository: VaultRepository,
+    private val backupRepository: BackupRepository,
+    val appLockManager: AppLockManager,
+) : ViewModel() {
+    private val _storageStats = MutableStateFlow(StorageUsageStats(0, 0, 0, 0, 0, 0))
+    val storageStats: StateFlow<StorageUsageStats> = _storageStats.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _busyMessage = MutableStateFlow<String?>(null)
+    val busyMessage: StateFlow<String?> = _busyMessage.asStateFlow()
+
+    fun refreshStorage() {
+        viewModelScope.launch {
+            _storageStats.value = vaultRepository.getStorageUsage()
+        }
+    }
+
+    fun cleanupOrphans(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _busyMessage.value = "Scanning vault storage…"
+            try {
+                val result = vaultRepository.cleanupOrphanedFiles()
+                refreshStorage()
+                val msg = if (result.deletedFiles == 0) {
+                    "No orphaned files found."
+                } else {
+                    "Removed ${result.deletedFiles} orphaned file(s) (${FormatUtils.formatBytes(result.reclaimedBytes)} freed)."
+                }
+                onDone(msg)
+            } catch (error: Exception) {
+                onDone(error.message ?: "Cleanup failed.")
+            } finally {
+                _isBusy.value = false
+                _busyMessage.value = null
+            }
+        }
+    }
+
+    fun exportVault(uri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _busyMessage.value = "Exporting backup archive…"
+            try {
+                val summary = backupRepository.exportVaultToZip(uri)
+                onDone(
+                    "Exported DB + ${summary.mediaFileCount} media file(s) (${FormatUtils.formatBytes(summary.totalBytes)}).",
+                )
+            } catch (error: Exception) {
+                onDone("Export failed: ${error.message ?: "Unknown error"}")
+            } finally {
+                _isBusy.value = false
+                _busyMessage.value = null
+            }
+        }
+    }
+
+    fun restoreVault(uri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _busyMessage.value = "Validating & restoring backup…"
+            try {
+                val summary = backupRepository.restoreVaultFromZip(uri)
+                LocalThumbnailCache.clear()
+                refreshStorage()
+                onDone("Restored DB + ${summary.mediaFileCount} media file(s).")
+            } catch (error: Exception) {
+                onDone("Restore failed: ${error.message ?: "Invalid archive"}")
+            } finally {
+                _isBusy.value = false
+                _busyMessage.value = null
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val isDecoyMode by viewModel.appLockManager.isDecoyMode.collectAsState()
+    val hasDecoyPin by viewModel.appLockManager.hasDecoyPin.collectAsState()
+    val expectedPinLength by viewModel.appLockManager.expectedPinLength.collectAsState()
+    val biometricEnabled by viewModel.appLockManager.biometricEnabled.collectAsState()
+    val lockTimeout by viewModel.appLockManager.lockTimeout.collectAsState()
+    val lockOnScreenOff by viewModel.appLockManager.lockOnScreenOff.collectAsState()
+    val canBio = remember { viewModel.appLockManager.canUseBiometric() }
+    val storageStats by viewModel.storageStats.collectAsState()
+    val isBusy by viewModel.isBusy.collectAsState()
+    val busyMessage by viewModel.busyMessage.collectAsState()
+
+    var activeDisguise by remember { mutableStateOf(AppDisguiseManager.getActiveDisguise(context)) }
+    var showChangePinDialog by remember { mutableStateOf(false) }
+    var showDecoyPinDialog by remember { mutableStateOf(false) }
+    var showDisguiseDialog by remember { mutableStateOf(false) }
+    var showTimeoutDialog by remember { mutableStateOf(false) }
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshStorage()
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportVault(uri) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingRestoreUri = uri
+        }
+    }
+
+    Scaffold(
+        containerColor = VaultBackground,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = VaultBackground,
+                    titleContentColor = VaultTextPrimary,
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack, enabled = !isBusy) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (isBusy) {
+                item {
+                    Surface(
+                        color = VaultSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, VaultPrimary.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = VaultPrimary,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = busyMessage ?: "Working…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Security Section
+            item {
+                SettingsSectionCard(title = "Security") {
+                    SettingsRow(
+                        icon = Icons.Rounded.Pin,
+                        title = "Change PIN",
+                        subtitle = "Update your 4–6 digit vault unlock PIN",
+                        onClick = { showChangePinDialog = true },
+                    )
+                    HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Fingerprint,
+                            contentDescription = null,
+                            tint = if (canBio) VaultPrimary else VaultTextMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Biometric Unlock", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (canBio) {
+                                    "Use fingerprint or face to unlock"
+                                } else {
+                                    "No biometrics enrolled on this device"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = biometricEnabled && canBio,
+                            enabled = canBio,
+                            onCheckedChange = { enabled ->
+                                viewModel.appLockManager.setBiometricEnabled(enabled)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                    SettingsRow(
+                        icon = Icons.Rounded.Timer,
+                        title = "Auto-lock timeout",
+                        subtitle = lockTimeout.label,
+                        onClick = { showTimeoutDialog = true },
+                    )
+                    HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.PhonelinkLock,
+                            contentDescription = null,
+                            tint = VaultPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Instant Lock on Screen Off", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Lock immediately whenever the screen turns off",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = lockOnScreenOff,
+                            onCheckedChange = { viewModel.appLockManager.setLockOnScreenOff(it) },
+                        )
+                    }
+                    HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                    SettingsRow(
+                        icon = Icons.Rounded.Lock,
+                        title = "Lock Vault Now",
+                        subtitle = "FLAG_SECURE is active to block screenshots & previews",
+                        onClick = { viewModel.appLockManager.lockNow() },
+                    )
+                    if (!isDecoyMode) {
+                        HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                        SettingsRow(
+                            icon = Icons.Rounded.PersonOutline,
+                            title = "Decoy / Guest PIN",
+                            subtitle = if (hasDecoyPin) {
+                                "Configured ($expectedPinLength digits) — opens guest-visible communities only"
+                            } else {
+                                "Optional separate PIN that opens only guest-visible communities"
+                            },
+                            onClick = { showDecoyPinDialog = true },
+                        )
+                        HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                        SettingsRow(
+                            icon = Icons.Rounded.Apps,
+                            title = "App Icon & Name Disguise",
+                            subtitle = "Current: ${activeDisguise.label} (${activeDisguise.description})",
+                            onClick = { showDisguiseDialog = true },
+                        )
+                    }
+                }
+            }
+
+            // Storage Section
+            item {
+                SettingsSectionCard(title = "Private Storage") {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Storage,
+                                contentDescription = null,
+                                tint = VaultPrimary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = FormatUtils.formatBytes(storageStats.totalBytes),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                )
+                                Text(
+                                    text = "${storageStats.videoCount} video(s) (${FormatUtils.formatBytes(storageStats.videoBytes)}) • ${storageStats.imageCount} image(s)/GIF(s) (${FormatUtils.formatBytes(storageStats.imageBytes)}) • ${storageStats.thumbCount} thumbnail(s) (${FormatUtils.formatBytes(storageStats.thumbBytes)}) • ${storageStats.avatarCount} avatar(s) (${FormatUtils.formatBytes(storageStats.avatarBytes)})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VaultTextSecondary,
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                viewModel.cleanupOrphans { msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Clean Up Orphaned Files")
+                        }
+                    }
+                }
+            }
+
+            // Backup & Restore Section (hidden in Decoy Mode so guests cannot export real DB)
+            if (!isDecoyMode) {
+                item {
+                    SettingsSectionCard(title = "Offline Backup & Restore (.zip)") {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Packages your Room database (WAL checkpointed) plus vault_videos/, vault_images/, vault_thumbs/, and vault_avatars/ into a single local archive. No cloud services are ever used.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextSecondary,
+                            )
+                            Button(
+                                enabled = !isBusy,
+                                onClick = {
+                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                    exportLauncher.launch("local_vault_backup_$stamp.zip")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Export Vault (.zip)")
+                            }
+                            OutlinedButton(
+                                enabled = !isBusy,
+                                onClick = {
+                                    importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Import / Restore Vault (.zip)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTimeoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showTimeoutDialog = false },
+            containerColor = VaultSurface,
+            title = { Text("Auto-lock timeout", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column {
+                    LockTimeoutOption.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.appLockManager.setLockTimeout(option)
+                                    showTimeoutDialog = false
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = lockTimeout == option,
+                                onClick = {
+                                    viewModel.appLockManager.setLockTimeout(option)
+                                    showTimeoutDialog = false
+                                },
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTimeoutDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showChangePinDialog) {
+        ChangePinDialog(
+            onDismiss = { showChangePinDialog = false },
+            onSubmit = { current, next ->
+                val ok = viewModel.appLockManager.changePin(current, next)
+                if (ok) {
+                    Toast.makeText(context, "PIN updated.", Toast.LENGTH_SHORT).show()
+                    showChangePinDialog = false
+                    null
+                } else {
+                    "Current PIN is incorrect."
+                }
+            },
+        )
+    }
+
+    if (showDecoyPinDialog && !isDecoyMode) {
+        DecoyPinDialog(
+            requiredLength = expectedPinLength,
+            hasExisting = hasDecoyPin,
+            onDismiss = { showDecoyPinDialog = false },
+            onSave = { decoyPin ->
+                viewModel.appLockManager.setDecoyPin(decoyPin).fold(
+                    onSuccess = {
+                        Toast.makeText(context, "Decoy PIN saved.", Toast.LENGTH_SHORT).show()
+                        showDecoyPinDialog = false
+                        null
+                    },
+                    onFailure = { it.message ?: "Invalid Decoy PIN." },
+                )
+            },
+            onDisable = {
+                viewModel.appLockManager.clearDecoyPin()
+                Toast.makeText(context, "Decoy PIN removed.", Toast.LENGTH_SHORT).show()
+                showDecoyPinDialog = false
+            },
+        )
+    }
+
+    if (showDisguiseDialog && !isDecoyMode) {
+        AlertDialog(
+            onDismissRequest = { showDisguiseDialog = false },
+            containerColor = VaultSurface,
+            title = { Text("App Icon & Name Disguise", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Your launcher icon and name may take a few seconds to refresh after switching.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    AppDisguiseOption.entries.forEach { option ->
+                        val selectDisguise = {
+                            AppDisguiseManager.applyDisguise(context, option)
+                            activeDisguise = option
+                            showDisguiseDialog = false
+                            Toast.makeText(
+                                context,
+                                "App disguised as ${option.label}. Launcher will refresh shortly.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            viewModel.appLockManager.lockNow()
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = selectDisguise)
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = activeDisguise == option,
+                                onClick = selectDisguise,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    option.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VaultTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDisguiseDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    pendingRestoreUri?.let { uri ->
+        ConfirmActionDialog(
+            title = "Restore backup?",
+            message = "Restoring will replace your current database, videos, and thumbnails with the contents of this archive. Your PIN and lock settings remain unchanged.",
+            confirmText = "Restore",
+            isDestructive = true,
+            onDismiss = { pendingRestoreUri = null },
+            onConfirm = {
+                pendingRestoreUri = null
+                viewModel.restoreVault(uri) { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(color = VaultPrimary),
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Surface(
+            color = VaultSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, VaultBorder.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = VaultPrimary, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = VaultTextSecondary)
+        }
+    }
+}
+
+@Composable
+private fun ChangePinDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (currentPin: String, newPin: String) -> String?,
+) {
+    var currentPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VaultSurface,
+        title = { Text("Change PIN", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = currentPin,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) currentPin = it },
+                    label = { Text("Current PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPin = it },
+                    label = { Text("New PIN (4–6 digits)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) confirmPin = it },
+                    label = { Text("Confirm new PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        text = error.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    when {
+                        !PinCrypto.isValidPin(newPin) -> error = "New PIN must be 4 to 6 digits."
+                        newPin != confirmPin -> error = "New PINs do not match."
+                        else -> error = onSubmit(currentPin, newPin)
+                    }
+                },
+            ) {
+                Text("Update")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun DecoyPinDialog(
+    requiredLength: Int,
+    hasExisting: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (decoyPin: String) -> String?,
+    onDisable: () -> Unit,
+) {
+    var decoyPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VaultSurface,
+        title = { Text("Decoy / Guest PIN", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Must be $requiredLength digits (same length as your Real PIN) and different from it. Mark safe communities as \"Visible in Guest/Decoy Mode\" in Edit Community.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextSecondary,
+                )
+                OutlinedTextField(
+                    value = decoyPin,
+                    onValueChange = { if (it.length <= requiredLength && it.all(Char::isDigit)) decoyPin = it },
+                    label = { Text("Decoy PIN ($requiredLength digits)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { if (it.length <= requiredLength && it.all(Char::isDigit)) confirmPin = it },
+                    label = { Text("Confirm Decoy PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        text = error.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (hasExisting) {
+                    TextButton(onClick = onDisable) {
+                        Text("Remove Decoy PIN", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    when {
+                        decoyPin.length != requiredLength -> error = "Enter exactly $requiredLength digits."
+                        decoyPin != confirmPin -> error = "PINs do not match."
+                        else -> error = onSave(decoyPin)
+                    }
+                },
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

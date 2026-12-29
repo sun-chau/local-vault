@@ -1,0 +1,694 @@
+package com.localvault.app.ui.screens.communities
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.FlairEntity
+import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostMediaEntity
+import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SortOrder
+import com.localvault.app.data.repository.VaultRepository
+import com.localvault.app.data.storage.FormatUtils
+import com.localvault.app.ui.components.BulkChangeFlairDialog
+import com.localvault.app.ui.components.BulkMoveCommunityDialog
+import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.ColorPickerRow
+import com.localvault.app.ui.components.ConfirmActionDialog
+import com.localvault.app.ui.components.EmptyVaultState
+import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.PostCard
+import com.localvault.app.ui.components.PostTypeFilterPill
+import com.localvault.app.ui.components.VaultMediaExporter
+import com.localvault.app.ui.components.VaultMediaImage
+import com.localvault.app.ui.theme.PresetAccentColors
+import com.localvault.app.ui.theme.VaultBackground
+import com.localvault.app.ui.theme.VaultBorder
+import com.localvault.app.ui.theme.VaultError
+import com.localvault.app.ui.theme.VaultPrimary
+import com.localvault.app.ui.theme.VaultSurface
+import com.localvault.app.ui.theme.VaultTextPrimary
+import com.localvault.app.ui.theme.VaultTextSecondary
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CommunityDetailViewModel(
+    private val communityId: Long,
+    private val repository: VaultRepository,
+) : ViewModel() {
+    val community: StateFlow<CommunityEntity?> = repository.observeCommunity(communityId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val flairs: StateFlow<List<FlairEntity>> = repository.observeFlairsByCommunity(communityId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _selectedFlairId = MutableStateFlow<Long?>(null)
+    val selectedFlairId: StateFlow<Long?> = _selectedFlairId.asStateFlow()
+
+    private val _selectedPostType = MutableStateFlow<PostType?>(null)
+    val selectedPostType: StateFlow<PostType?> = _selectedPostType.asStateFlow()
+
+    val posts: StateFlow<List<PostCardItem>> = combine(_selectedFlairId, _selectedPostType) { flairId, postType ->
+        flairId to postType
+    }
+        .flatMapLatest { (flairId, postType) ->
+            repository.observeFeed(
+                searchQuery = "",
+                communityId = communityId,
+                flairId = flairId,
+                onlyBookmarked = false,
+                onlyUnwatched = false,
+                sortOrder = SortOrder.NEWEST,
+                postType = postType,
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val mediaMap: StateFlow<Map<Long, List<PostMediaEntity>>> = repository.observeAllPostMediaMap()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> =
+        repository.effectiveMediaList(post, map)
+
+    fun selectFlair(flairId: Long?) {
+        _selectedFlairId.value = if (_selectedFlairId.value == flairId) null else flairId
+    }
+
+    fun selectPostType(type: PostType?) {
+        _selectedPostType.value = type
+    }
+
+    fun bulkMoveToCommunity(postIds: Set<Long>, targetCommunityId: Long) {
+        viewModelScope.launch { repository.bulkMoveToCommunity(postIds, targetCommunityId) }
+    }
+
+    fun bulkSetFlair(postIds: Set<Long>, flairId: Long?) {
+        viewModelScope.launch { repository.bulkSetFlair(postIds, flairId) }
+    }
+
+    fun bulkSetWatched(postIds: Set<Long>, isWatched: Boolean) {
+        viewModelScope.launch { repository.bulkSetWatched(postIds, isWatched) }
+    }
+
+    fun bulkSetBookmarked(postIds: Set<Long>, isBookmarked: Boolean) {
+        viewModelScope.launch { repository.bulkSetBookmarked(postIds, isBookmarked) }
+    }
+
+    fun bulkDeletePosts(postIds: Set<Long>) {
+        viewModelScope.launch { repository.bulkDeletePosts(postIds) }
+    }
+
+    fun addFlair(label: String, colorHex: String, onResult: (Result<Long>) -> Unit) {
+        viewModelScope.launch {
+            onResult(runCatching { repository.createFlair(communityId, label, colorHex) })
+        }
+    }
+
+    fun updateFlair(flair: FlairEntity, label: String, colorHex: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            onResult(runCatching { repository.updateFlair(flair, label, colorHex) })
+        }
+    }
+
+    fun deleteFlair(flairId: Long) {
+        viewModelScope.launch {
+            if (_selectedFlairId.value == flairId) {
+                _selectedFlairId.value = null
+            }
+            repository.deleteFlair(flairId)
+        }
+    }
+
+    fun updateCommunity(
+        name: String,
+        desc: String,
+        colorHex: String,
+        isDecoyVisible: Boolean,
+        avatarUri: Uri?,
+        removeAvatar: Boolean,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        val current = community.value ?: return
+        viewModelScope.launch {
+            onResult(
+                runCatching {
+                    repository.updateCommunity(current, name, desc, colorHex, isDecoyVisible, avatarUri, removeAvatar)
+                },
+            )
+        }
+    }
+
+    fun toggleWatched(post: PostCardItem) {
+        viewModelScope.launch { repository.setWatched(post.id, !post.isWatched) }
+    }
+
+    fun toggleBookmarked(post: PostCardItem) {
+        viewModelScope.launch { repository.setBookmarked(post.id, !post.isBookmarked) }
+    }
+
+    fun togglePinned(post: PostCardItem) {
+        viewModelScope.launch { repository.setPinned(post.id, !post.isPinned) }
+    }
+
+    fun deletePost(postId: Long) {
+        viewModelScope.launch { repository.deletePost(postId) }
+    }
+
+    fun resolveMediaFile(relativePath: String?) = repository.resolveMediaFile(relativePath)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommunityDetailScreen(
+    viewModel: CommunityDetailViewModel,
+    isDecoyMode: Boolean,
+    onBack: () -> Unit,
+    onOpenPost: (Long) -> Unit,
+    onEditPost: (Long) -> Unit,
+    onTrimVideo: (Long) -> Unit = {},
+    mediaExporter: VaultMediaExporter,
+    onOpenSwipePosts: (communityId: Long, flairId: Long?) -> Unit,
+    onOpenFullscreen: (postId: Long, positionMs: Long, speed: Float, muted: Boolean) -> Unit,
+    onPanicLock: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val listState = rememberLazyListState()
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    val community by viewModel.community.collectAsState()
+    val allCommunities by viewModel.communities.collectAsState()
+    val flairs by viewModel.flairs.collectAsState()
+    val selectedFlairId by viewModel.selectedFlairId.collectAsState()
+    val selectedPostType by viewModel.selectedPostType.collectAsState()
+    val posts by viewModel.posts.collectAsState()
+    val mediaMap by viewModel.mediaMap.collectAsState()
+
+    var showFlairsDialog by remember { mutableStateOf(false) }
+    var showEditCommunityDialog by remember { mutableStateOf(false) }
+    var pendingDeletePost by remember { mutableStateOf<PostCardItem?>(null) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkFlairDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    val selectionMode = selectedIds.isNotEmpty()
+
+    BackHandler(enabled = selectionMode) {
+        selectedIds = emptySet()
+    }
+
+    val videoController = remember { FeedVideoController(context, scope) }
+    val playbackState by videoController.state.collectAsState()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+                videoController.stopAndRelease()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            videoController.stopAndRelease()
+        }
+    }
+
+    LaunchedEffect(listState, playbackState.activePostId) {
+        val activeId = playbackState.activePostId ?: return@LaunchedEffect
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.any { it.key == activeId }
+        }
+            .distinctUntilChanged()
+            .collect { isVisible ->
+                if (!isVisible) videoController.stopAndRelease()
+            }
+    }
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = VaultBackground,
+        topBar = {
+            if (selectionMode) {
+                BulkSelectionTopBar(
+                    selectedCount = selectedIds.size,
+                    allSelected = posts.isNotEmpty() && selectedIds.size == posts.size,
+                    onClose = { selectedIds = emptySet() },
+                    onSelectAllToggle = {
+                        selectedIds = if (selectedIds.size == posts.size) emptySet() else posts.map { it.id }.toSet()
+                    },
+                    onMoveToCommunity = { showBulkMoveDialog = true },
+                    onChangeFlair = { showBulkFlairDialog = true },
+                    onMarkWatched = { watched ->
+                        viewModel.bulkSetWatched(selectedIds, watched)
+                        selectedIds = emptySet()
+                    },
+                    onSetBookmarked = { bookmarked ->
+                        viewModel.bulkSetBookmarked(selectedIds, bookmarked)
+                        selectedIds = emptySet()
+                    },
+                    onDeleteSelected = { showBulkDeleteDialog = true },
+                )
+            } else {
+            TopAppBar(
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = VaultBackground,
+                    scrolledContainerColor = VaultSurface,
+                    titleContentColor = VaultTextPrimary,
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    val avatarFile = remember(community?.avatarPath) {
+                        viewModel.resolveMediaFile(community?.avatarPath)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (avatarFile != null && avatarFile.exists()) {
+                            VaultMediaImage(
+                                file = avatarFile,
+                                mimeType = null,
+                                contentDescription = community?.name,
+                                contentScale = ContentScale.Crop,
+                                showGifBadge = false,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape),
+                            )
+                        }
+                        Text(
+                            text = community?.let { FormatUtils.formatCommunityName(it.name) } ?: "Community",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    }
+                },
+                actions = {
+                    community?.let { current ->
+                        IconButton(
+                            onClick = {
+                                videoController.stopAndRelease()
+                                onOpenSwipePosts(current.id, selectedFlairId)
+                            },
+                        ) {
+                            Icon(Icons.Rounded.SmartDisplay, contentDescription = "Swipe Posts")
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            videoController.stopAndRelease()
+                            onPanicLock()
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = "Panic lock vault")
+                    }
+                    IconButton(onClick = { showFlairsDialog = true }) {
+                        Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = "Manage flairs")
+                    }
+                    if (community != null) {
+                        IconButton(onClick = { showEditCommunityDialog = true }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit community")
+                        }
+                    }
+                },
+            )
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
+        ) {
+            community?.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                Text(
+                    text = desc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextSecondary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PostTypeFilterPill(
+                    selectedType = selectedPostType,
+                    onSelect = viewModel::selectPostType,
+                )
+                if (flairs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        items(flairs, key = { it.id }) { flair ->
+                            FlairChip(
+                                label = flair.label,
+                                colorHex = flair.colorHex,
+                                selected = selectedFlairId == flair.id,
+                                onClick = { viewModel.selectFlair(flair.id) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = com.localvault.app.ui.theme.VaultSurfaceVariant)
+
+            if (posts.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyVaultState(
+                        icon = Icons.Rounded.Inbox,
+                        title = "No posts here yet",
+                        subtitle = "Tap + Create below to save a video, photo, link, or note into this community.",
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    items(posts, key = { it.id }) { post ->
+                        val postMedia = remember(post.id, mediaMap) {
+                            viewModel.effectiveMediaList(post, mediaMap)
+                        }
+                        PostCard(
+                            post = post,
+                            videoFile = if (post.postType == PostType.VIDEO) {
+                                viewModel.resolveMediaFile(post.localVideoPath)
+                            } else {
+                                null
+                            },
+                            thumbnailFile = if (post.postType == PostType.VIDEO) {
+                                viewModel.resolveMediaFile(post.thumbnailPath)
+                            } else {
+                                null
+                            },
+                            mediaItems = postMedia,
+                            resolveMediaFile = viewModel::resolveMediaFile,
+                            videoController = videoController,
+                            playbackState = playbackState,
+                            onOpenDetail = {
+                                if (selectionMode) {
+                                    selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                                } else {
+                                    videoController.stopAndRelease()
+                                    onOpenPost(post.id)
+                                }
+                            },
+                            onOpenFullscreen = { pos, speed, muted ->
+                                onOpenFullscreen(post.id, pos, speed, muted)
+                            },
+                            onToggleWatched = { viewModel.toggleWatched(post) },
+                            onToggleBookmarked = { viewModel.toggleBookmarked(post) },
+                            onTogglePinned = { viewModel.togglePinned(post) },
+                            onTrimVideo = {
+                                videoController.stopAndRelease()
+                                onTrimVideo(post.id)
+                            },
+                            selectionMode = selectionMode,
+                            isSelected = post.id in selectedIds,
+                            onLongClick = {
+                                videoController.stopAndRelease()
+                                selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                            },
+                            onEdit = {
+                                videoController.stopAndRelease()
+                                onEditPost(post.id)
+                            },
+                            onDelete = { pendingDeletePost = post },
+                            onSaveToDevice = { mediaExporter.saveSinglePost(post) },
+                            onSaveCurrentImage = { media, index ->
+                                mediaExporter.saveMediaItem(post.title, media, index)
+                            },
+                            onSaveAllImagesAsZip = { items ->
+                                mediaExporter.saveGalleryZip(post.title, items)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFlairsDialog) {
+        ManageFlairsDialog(
+            flairs = flairs,
+            onDismiss = { showFlairsDialog = false },
+            onAdd = { label, color ->
+                viewModel.addFlair(label, color) { result ->
+                    result.onFailure {
+                        Toast.makeText(context, it.message ?: "Flair already exists.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDelete = { viewModel.deleteFlair(it.id) },
+        )
+    }
+
+    if (showEditCommunityDialog) {
+        community?.let { current ->
+            CommunityEditorDialog(
+                title = "Edit Community",
+                initialName = current.name,
+                initialDescription = current.description,
+                initialColorHex = current.accentColorHex,
+                initialAvatarFile = viewModel.resolveMediaFile(current.avatarPath),
+                initialDecoyVisible = current.isDecoyVisible,
+                showDecoyToggle = !isDecoyMode,
+                confirmLabel = "Save",
+                onDismiss = { showEditCommunityDialog = false },
+                onSave = { name, desc, color, decoyVisible, avatarUri, removeAvatar ->
+                    viewModel.updateCommunity(name, desc, color, decoyVisible, avatarUri, removeAvatar) { result ->
+                        result.onSuccess { showEditCommunityDialog = false }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "Unable to update.", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                },
+            )
+        }
+    }
+
+    pendingDeletePost?.let { post ->
+        val label = if (post.title.isNotBlank()) "\"${post.title}\"" else "this post"
+        ConfirmActionDialog(
+            title = "Delete post?",
+            message = "This permanently deletes $label and any associated media files.",
+            confirmText = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                if (playbackState.activePostId == post.id) videoController.stopAndRelease()
+                viewModel.deletePost(post.id)
+                pendingDeletePost = null
+            },
+            onDismiss = { pendingDeletePost = null },
+        )
+    }
+
+    if (showBulkMoveDialog) {
+        BulkMoveCommunityDialog(
+            communities = allCommunities,
+            selectedCount = selectedIds.size,
+            onSelect = { targetCommunityId ->
+                viewModel.bulkMoveToCommunity(selectedIds, targetCommunityId)
+                selectedIds = emptySet()
+                showBulkMoveDialog = false
+            },
+            onDismiss = { showBulkMoveDialog = false },
+        )
+    }
+
+    if (showBulkFlairDialog) {
+        BulkChangeFlairDialog(
+            flairs = flairs,
+            selectedCount = selectedIds.size,
+            onSelect = { flairId ->
+                viewModel.bulkSetFlair(selectedIds, flairId)
+                selectedIds = emptySet()
+                showBulkFlairDialog = false
+            },
+            onDismiss = { showBulkFlairDialog = false },
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        ConfirmActionDialog(
+            title = "Delete ${selectedIds.size} selected post(s)?",
+            message = "All selected posts, their notes, and any saved media files will be permanently removed.",
+            confirmText = "Delete All",
+            isDestructive = true,
+            onConfirm = {
+                if (playbackState.activePostId in selectedIds) videoController.stopAndRelease()
+                viewModel.bulkDeletePosts(selectedIds)
+                selectedIds = emptySet()
+                showBulkDeleteDialog = false
+            },
+            onDismiss = { showBulkDeleteDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ManageFlairsDialog(
+    flairs: List<FlairEntity>,
+    onDismiss: () -> Unit,
+    onAdd: (label: String, colorHex: String) -> Unit,
+    onDelete: (FlairEntity) -> Unit,
+) {
+    var newLabel by remember { mutableStateOf("") }
+    var selectedColor by remember { mutableStateOf(PresetAccentColors[1]) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VaultSurface,
+        title = { Text("Manage Flairs", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = newLabel,
+                    onValueChange = { newLabel = it },
+                    label = { Text("New flair label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ColorPickerRow(selectedHex = selectedColor, onSelect = { selectedColor = it })
+                Button(
+                    enabled = newLabel.isNotBlank(),
+                    onClick = {
+                        onAdd(newLabel, selectedColor)
+                        newLabel = ""
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Flair")
+                }
+
+                if (flairs.isNotEmpty()) {
+                    HorizontalDivider(color = VaultBorder)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        flairs.forEach { flair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                FlairChip(label = flair.label, colorHex = flair.colorHex)
+                                IconButton(
+                                    onClick = { onDelete(flair) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        contentDescription = "Delete flair",
+                                        tint = VaultError,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "No flairs created yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
+}

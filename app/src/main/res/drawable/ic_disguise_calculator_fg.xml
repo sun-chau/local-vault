@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Calculator body -->
+    <path
+        android:fillColor="#FF2E3746"
+        android:pathData="M34,26h40c3.3,0 6,2.7 6,6v44c0,3.3 -2.7,6 -6,6H34c-3.3,0 -6,-2.7 -6,-6V32c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Display screen -->
+    <path
+        android:fillColor="#FF8FA3BF"
+        android:pathData="M35,33h38c1.1,0 2,0.9 2,2v10c0,1.1 -0.9,2 -2,2H35c-1.1,0 -2,-0.9 -2,-2V35c0,-1.1 0.9,-2 2,-2z" />
+    <!-- Keypad buttons -->
+    <path
+        android:fillColor="#FFE2E8F0"
+        android:pathData="M35,53h8v7h-8zM47,53h8v7h-8zM35,64h8v7h-8zM47,64h8v7h-8zM59,53h16v7h-16z" />
+    <!-- Accent equals key -->
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M59,64h16v12h-16z" />
+</vector>

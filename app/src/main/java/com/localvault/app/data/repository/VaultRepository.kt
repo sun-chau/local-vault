@@ -1,0 +1,1008 @@
+package com.localvault.app.data.repository
+
+import android.net.Uri
+import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.CommunityWithStats
+import com.localvault.app.data.local.db.DuplicatePostMatch
+import com.localvault.app.data.local.db.FlairEntity
+import com.localvault.app.data.local.db.LocalVaultDatabase
+import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostEntity
+import com.localvault.app.data.local.db.PostMediaEntity
+import com.localvault.app.data.local.db.PostNoteEntity
+import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SortOrder
+import com.localvault.app.data.security.SecurePreferences
+import com.localvault.app.data.storage.FormatUtils
+import com.localvault.app.data.storage.ImportedImageFiles
+import com.localvault.app.data.storage.MediaStorageManager
+import com.localvault.app.data.storage.OriginalDeleteResult
+import com.localvault.app.data.storage.OriginalFileDeleter
+import com.localvault.app.data.storage.OrphanCleanupResult
+import com.localvault.app.data.storage.StorageUsageStats
+import com.localvault.app.data.storage.UrlMetadataParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class MediaSaveOutcome(
+    val postId: Long,
+    val originalDeleteResult: OriginalDeleteResult?,
+)
+
+data class GallerySaveOutcome(
+    val postId: Long,
+    val savedCount: Int,
+    val deletedOriginals: Int,
+    val failedDeleteOriginals: Int,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VaultRepository(
+    private val databaseFlow: StateFlow<LocalVaultDatabase>,
+    private val isDecoyModeFlow: StateFlow<Boolean>,
+    private val mediaStorage: MediaStorageManager,
+    private val originalFileDeleter: OriginalFileDeleter,
+    private val securePreferences: SecurePreferences,
+) {
+    private val db: LocalVaultDatabase get() = databaseFlow.value
+    private val isDecoy: Boolean get() = isDecoyModeFlow.value
+
+    private val dbAndMode = combine(databaseFlow, isDecoyModeFlow) { database, decoy ->
+        database to decoy
+    }
+
+    fun observeCommunitiesWithStats(): Flow<List<CommunityWithStats>> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.communityDao().observeCommunitiesWithStats(decoyOnly = decoy)
+        }
+
+    fun observeCommunities(): Flow<List<CommunityEntity>> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.communityDao().observeAll(decoyOnly = decoy)
+        }
+
+    fun observeCommunity(communityId: Long): Flow<CommunityEntity?> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.communityDao().observeById(communityId, decoyOnly = decoy)
+        }
+
+    fun observeFlairsByCommunity(communityId: Long): Flow<List<FlairEntity>> =
+        databaseFlow.flatMapLatest { it.flairDao().observeByCommunity(communityId) }
+
+    fun observeAllFlairs(): Flow<List<FlairEntity>> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.flairDao().observeAll(decoyOnly = decoy)
+        }
+
+    fun observeFeed(
+        searchQuery: String,
+        communityId: Long?,
+        flairId: Long?,
+        onlyBookmarked: Boolean,
+        onlyUnwatched: Boolean,
+        sortOrder: SortOrder,
+        postType: PostType? = null,
+    ): Flow<List<PostCardItem>> {
+        val cleaned = searchQuery.trim()
+        return dbAndMode.flatMapLatest { (database, decoy) ->
+            database.postDao().observeFeed(
+                searchQuery = cleaned,
+                communityId = communityId,
+                flairId = flairId,
+                postType = postType?.name,
+                onlyBookmarked = onlyBookmarked,
+                onlyUnwatched = onlyUnwatched,
+                sortOrder = sortOrder.name,
+                decoyOnly = decoy,
+            )
+        }
+    }
+
+    fun observeDrafts(): Flow<List<PostCardItem>> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.postDao().observeDrafts(decoyOnly = decoy)
+        }
+
+    fun observePostDetail(postId: Long): Flow<PostCardItem?> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.postDao().observePostDetail(postId, decoyOnly = decoy)
+        }
+
+    fun observePostMedia(postId: Long): Flow<List<PostMediaEntity>> =
+        databaseFlow.flatMapLatest { it.postMediaDao().observeByPost(postId) }
+
+    fun observeAllPostMediaMap(): Flow<Map<Long, List<PostMediaEntity>>> =
+        databaseFlow.flatMapLatest { database ->
+            database.postMediaDao().observeAll().map { rows -> rows.groupBy { it.postId } }
+        }
+
+    fun observeNotes(postId: Long): Flow<List<PostNoteEntity>> =
+        databaseFlow.flatMapLatest { it.postNoteDao().observeByPost(postId) }
+
+    suspend fun getPostById(postId: Long): PostEntity? = withContext(Dispatchers.IO) {
+        db.postDao().getById(postId)
+    }
+
+    suspend fun findDuplicateByUrl(rawUrl: String): DuplicatePostMatch? = withContext(Dispatchers.IO) {
+        val normalized = UrlMetadataParser.normalizeUrl(rawUrl) ?: return@withContext null
+        db.postDao().findDuplicateByUrl(normalized, decoyOnly = isDecoy)
+    }
+
+    suspend fun findDuplicateByUriHash(sourceUri: Uri): DuplicatePostMatch? = withContext(Dispatchers.IO) {
+        val hash = mediaStorage.computeUriSha256(sourceUri) ?: return@withContext null
+        db.postDao().findDuplicateByHash(hash, decoyOnly = isDecoy)
+    }
+
+    suspend fun findDuplicateByUriHashes(sourceUris: List<Uri>): DuplicatePostMatch? = withContext(Dispatchers.IO) {
+        for (uri in sourceUris) {
+            val match = findDuplicateByUriHash(uri)
+            if (match != null) return@withContext match
+        }
+        null
+    }
+
+    suspend fun getDefaultCommunityId(): Long = withContext(Dispatchers.IO) {
+        val visible = db.communityDao().getAll(decoyOnly = isDecoy)
+        val lastId = securePreferences.lastUsedCommunityId
+        val resolved = visible.firstOrNull { it.id == lastId }
+            ?: visible.firstOrNull { it.name.equals(LocalVaultDatabase.DEFAULT_COMMUNITY_NAME, ignoreCase = true) }
+            ?: visible.firstOrNull()
+        if (resolved != null) {
+            return@withContext resolved.id
+        }
+        // Only auto-seed when in full mode and zero communities exist at all
+        if (!isDecoy && db.communityDao().count() == 0) {
+            val createdId = db.communityDao().insert(
+                CommunityEntity(
+                    name = LocalVaultDatabase.DEFAULT_COMMUNITY_NAME,
+                    description = "Default vault for videos, images, links, and personal notes.",
+                    accentColorHex = LocalVaultDatabase.DEFAULT_COMMUNITY_COLOR,
+                    isDecoyVisible = false,
+                ),
+            )
+            securePreferences.lastUsedCommunityId = createdId
+            return@withContext createdId
+        }
+        -1L
+    }
+
+    fun resolveMediaFile(relativePath: String?): File? = mediaStorage.resolveRelativePath(relativePath)
+
+    fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> {
+        val fromTable = map[post.id]
+        if (!fromTable.isNullOrEmpty()) return fromTable
+        val cover = post.localImagePath
+        return if (post.postType == PostType.IMAGE && !cover.isNullOrBlank()) {
+            listOf(
+                PostMediaEntity(
+                    id = -post.id,
+                    postId = post.id,
+                    relativePath = cover,
+                    mimeType = post.mimeType,
+                    sortOrder = 0,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    suspend fun exportPostMediaToUri(post: PostCardItem, destinationUri: Uri): Result<Long> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val relPath = when (post.postType) {
+                    PostType.VIDEO -> post.localVideoPath
+                    PostType.IMAGE -> post.localImagePath
+                    else -> throw IllegalArgumentException("Only video and image posts can be exported.")
+                }
+                mediaStorage.exportRelativeFileToUri(relPath, destinationUri)
+            }
+        }
+
+    suspend fun exportMediaItemToUri(media: PostMediaEntity, destinationUri: Uri): Result<Long> =
+        withContext(Dispatchers.IO) {
+            runCatching { mediaStorage.exportRelativeFileToUri(media.relativePath, destinationUri) }
+        }
+
+    suspend fun exportGalleryAsZipToUri(
+        postTitle: String,
+        mediaItems: List<PostMediaEntity>,
+        destinationUri: Uri,
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val entries = mediaItems.mapIndexed { index, item ->
+                val name = mediaStorage.buildExportFileName(
+                    title = "${postTitle}_${index + 1}",
+                    relativePath = item.relativePath,
+                    isVideo = false,
+                )
+                item.relativePath to name
+            }
+            mediaStorage.exportMultipleRelativeFilesAsZip(entries, destinationUri)
+        }
+    }
+
+    fun buildExportFileName(post: PostCardItem): String {
+        val isVideo = post.postType == PostType.VIDEO
+        val relPath = if (isVideo) post.localVideoPath else post.localImagePath
+        return mediaStorage.buildExportFileName(post.title, relPath, isVideo)
+    }
+
+    fun buildMediaItemExportFileName(title: String, media: PostMediaEntity, index: Int): String =
+        mediaStorage.buildExportFileName("${title}_${index + 1}", media.relativePath, isVideo = false)
+
+    fun buildGalleryZipFileName(title: String): String = mediaStorage.buildGalleryZipFileName(title)
+
+    fun resolveExportMimeType(post: PostCardItem): String {
+        val isVideo = post.postType == PostType.VIDEO
+        val relPath = if (isVideo) post.localVideoPath else post.localImagePath
+        return mediaStorage.resolveExportMimeType(relPath, post.mimeType, isVideo)
+    }
+
+    fun resolveMediaItemMimeType(media: PostMediaEntity): String =
+        mediaStorage.resolveExportMimeType(media.relativePath, media.mimeType, isVideo = false)
+
+    suspend fun createCommunity(
+        rawName: String,
+        description: String,
+        accentColorHex: String,
+        isDecoyVisible: Boolean = isDecoy,
+        avatarUri: Uri? = null,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanName = FormatUtils.normalizeCommunityRawName(rawName)
+        require(cleanName.isNotBlank()) { "Community name cannot be empty." }
+        val avatarPath = avatarUri?.let { mediaStorage.importAvatar(it) }
+        val id = try {
+            db.communityDao().insert(
+                CommunityEntity(
+                    name = cleanName,
+                    description = description.trim(),
+                    accentColorHex = accentColorHex,
+                    avatarPath = avatarPath,
+                    isDecoyVisible = if (isDecoy) true else isDecoyVisible,
+                ),
+            )
+        } catch (error: Exception) {
+            if (avatarPath != null) mediaStorage.deleteRelativeFiles(avatarPath)
+            throw error
+        }
+        securePreferences.lastUsedCommunityId = id
+        id
+    }
+
+    suspend fun updateCommunity(
+        community: CommunityEntity,
+        rawName: String,
+        description: String,
+        accentColorHex: String,
+        isDecoyVisible: Boolean,
+        avatarUri: Uri? = null,
+        removeAvatar: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        val cleanName = FormatUtils.normalizeCommunityRawName(rawName)
+        require(cleanName.isNotBlank()) { "Community name cannot be empty." }
+        val oldAvatarPath = community.avatarPath
+        val newAvatarPath = when {
+            avatarUri != null -> mediaStorage.importAvatar(avatarUri)
+            removeAvatar -> null
+            else -> oldAvatarPath
+        }
+        try {
+            db.communityDao().update(
+                community.copy(
+                    name = cleanName,
+                    description = description.trim(),
+                    accentColorHex = accentColorHex,
+                    avatarPath = newAvatarPath,
+                    isDecoyVisible = if (isDecoy) community.isDecoyVisible else isDecoyVisible,
+                ),
+            )
+        } catch (error: Exception) {
+            if (avatarUri != null && newAvatarPath != null) {
+                mediaStorage.deleteRelativeFiles(newAvatarPath)
+            }
+            throw error
+        }
+        if (oldAvatarPath != null && oldAvatarPath != newAvatarPath) {
+            mediaStorage.deleteRelativeFiles(oldAvatarPath)
+        }
+    }
+
+    suspend fun deleteCommunity(communityId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val total = db.communityDao().count()
+            require(total > 1) { "You must keep at least one community." }
+            val communityAvatar = db.communityDao().getById(communityId)?.avatarPath
+            val mediaPaths = db.postDao().getMediaPathsByCommunityId(communityId)
+            val galleryPaths = db.postMediaDao().getRelativePathsByCommunityId(communityId)
+            db.communityDao().deleteById(communityId)
+            if (communityAvatar != null) {
+                mediaStorage.deleteRelativeFiles(communityAvatar)
+            }
+            mediaPaths.forEach { paths ->
+                mediaStorage.deleteRelativeFiles(
+                    paths.localVideoPath,
+                    paths.localImagePath,
+                    paths.thumbnailPath,
+                )
+            }
+            if (galleryPaths.isNotEmpty()) {
+                mediaStorage.deleteRelativeFiles(*galleryPaths.toTypedArray())
+            }
+            if (securePreferences.lastUsedCommunityId == communityId) {
+                val fallback = db.communityDao().getAll(decoyOnly = isDecoy).firstOrNull()?.id ?: -1L
+                securePreferences.lastUsedCommunityId = fallback
+            }
+        }
+    }
+
+    suspend fun createFlair(communityId: Long, label: String, colorHex: String): Long =
+        withContext(Dispatchers.IO) {
+            val trimmed = label.trim()
+            require(trimmed.isNotBlank()) { "Flair label cannot be empty." }
+            db.flairDao().insert(
+                FlairEntity(communityId = communityId, label = trimmed, colorHex = colorHex),
+            )
+        }
+
+    suspend fun updateFlair(flair: FlairEntity, label: String, colorHex: String) =
+        withContext(Dispatchers.IO) {
+            val trimmed = label.trim()
+            require(trimmed.isNotBlank()) { "Flair label cannot be empty." }
+            db.flairDao().update(flair.copy(label = trimmed, colorHex = colorHex))
+        }
+
+    suspend fun deleteFlair(flairId: Long) = withContext(Dispatchers.IO) {
+        db.flairDao().deleteById(flairId)
+    }
+
+    suspend fun createTextPost(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotBlank()) { "Title is required." }
+        val id = db.postDao().insert(
+            PostEntity(
+                communityId = communityId,
+                flairId = flairId,
+                title = cleanTitle,
+                postType = PostType.TEXT,
+                bodyText = bodyText.trim().takeIf { it.isNotEmpty() },
+            ),
+        )
+        securePreferences.lastUsedCommunityId = communityId
+        id
+    }
+
+    suspend fun createLinkPost(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        rawUrl: String,
+        bodyText: String?,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotBlank()) { "Title is required." }
+        val normalizedUrl = UrlMetadataParser.normalizeUrl(rawUrl)
+            ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL.")
+        val domain = UrlMetadataParser.extractDomain(normalizedUrl)
+        val id = db.postDao().insert(
+            PostEntity(
+                communityId = communityId,
+                flairId = flairId,
+                title = cleanTitle,
+                postType = PostType.LINK,
+                bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                url = normalizedUrl,
+                domainBadge = domain,
+            ),
+        )
+        securePreferences.lastUsedCommunityId = communityId
+        id
+    }
+
+    suspend fun createVideoPostFromUri(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        sourceUri: Uri,
+        deleteOriginalAfterSave: Boolean,
+    ): MediaSaveOutcome = withContext(Dispatchers.IO) {
+        val imported = mediaStorage.importVideo(sourceUri)
+        val resolvedTitle = title.trim().ifBlank { imported.suggestedTitle.orEmpty() }
+        val postId = try {
+            db.postDao().insert(
+                PostEntity(
+                    communityId = communityId,
+                    flairId = flairId,
+                    title = resolvedTitle,
+                    postType = PostType.VIDEO,
+                    bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                    localVideoPath = imported.relativeVideoPath,
+                    thumbnailPath = imported.relativeThumbnailPath,
+                    mimeType = imported.mimeType,
+                    contentHash = imported.contentHash,
+                    videoDurationMs = imported.durationMs,
+                    videoWidth = imported.width,
+                    videoHeight = imported.height,
+                ),
+            )
+        } catch (error: Exception) {
+            mediaStorage.deleteRelativeFiles(imported.relativeVideoPath, imported.relativeThumbnailPath)
+            throw error
+        }
+
+        securePreferences.lastUsedCommunityId = communityId
+        val deleteResult = if (deleteOriginalAfterSave) {
+            originalFileDeleter.deleteOriginal(sourceUri)
+        } else {
+            null
+        }
+        MediaSaveOutcome(postId = postId, originalDeleteResult = deleteResult)
+    }
+
+    suspend fun createImagePostFromUri(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        sourceUri: Uri,
+        deleteOriginalAfterSave: Boolean,
+    ): MediaSaveOutcome = withContext(Dispatchers.IO) {
+        val outcome = createGalleryPostFromUris(
+            communityId = communityId,
+            flairId = flairId,
+            title = title,
+            bodyText = bodyText,
+            sourceUris = listOf(sourceUri),
+            deleteOriginalAfterSave = deleteOriginalAfterSave,
+        )
+        val deleteResult = when {
+            !deleteOriginalAfterSave -> null
+            outcome.deletedOriginals > 0 -> OriginalDeleteResult.Deleted
+            else -> OriginalDeleteResult.Unsupported
+        }
+        MediaSaveOutcome(postId = outcome.postId, originalDeleteResult = deleteResult)
+    }
+
+    suspend fun createGalleryPostFromUris(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        sourceUris: List<Uri>,
+        deleteOriginalAfterSave: Boolean,
+    ): GallerySaveOutcome = withContext(Dispatchers.IO) {
+        require(sourceUris.isNotEmpty()) { "Please select at least one image or GIF." }
+        val importedItems = mutableListOf<ImportedImageFiles>()
+        val postId: Long
+
+        try {
+            sourceUris.forEach { uri ->
+                importedItems.add(mediaStorage.importImage(uri))
+            }
+            val cover = importedItems.first()
+            val resolvedTitle = title.trim().ifBlank {
+                when {
+                    importedItems.size > 1 -> "Gallery (${importedItems.size})"
+                    !cover.suggestedTitle.isNullOrBlank() -> cover.suggestedTitle
+                    else -> ""
+                }
+            }
+
+            postId = db.postDao().insert(
+                PostEntity(
+                    communityId = communityId,
+                    flairId = flairId,
+                    title = resolvedTitle,
+                    postType = PostType.IMAGE,
+                    bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                    localImagePath = cover.relativeImagePath,
+                    mimeType = cover.mimeType,
+                    contentHash = cover.contentHash,
+                ),
+            )
+            db.postMediaDao().insertAll(
+                importedItems.mapIndexed { index, item ->
+                    PostMediaEntity(
+                        postId = postId,
+                        relativePath = item.relativeImagePath,
+                        mimeType = item.mimeType,
+                        sortOrder = index,
+                    )
+                },
+            )
+        } catch (error: Exception) {
+            mediaStorage.deleteRelativeFiles(*importedItems.map { it.relativeImagePath }.toTypedArray())
+            throw error
+        }
+
+        securePreferences.lastUsedCommunityId = communityId
+        var deletedCount = 0
+        var failedCount = 0
+        if (deleteOriginalAfterSave) {
+            sourceUris.forEach { uri ->
+                when (originalFileDeleter.deleteOriginal(uri)) {
+                    OriginalDeleteResult.Deleted -> deletedCount++
+                    OriginalDeleteResult.PermissionDenied,
+                    OriginalDeleteResult.Unsupported,
+                    -> failedCount++
+                }
+            }
+        }
+        GallerySaveOutcome(
+            postId = postId,
+            savedCount = importedItems.size,
+            deletedOriginals = deletedCount,
+            failedDeleteOriginals = failedCount,
+        )
+    }
+
+    suspend fun updatePostDetails(
+        postId: Long,
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        rawUrl: String?,
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.postDao().getById(postId)
+            ?: throw IllegalArgumentException("Post not found.")
+        val cleanTitle = title.trim()
+        if (existing.postType == PostType.TEXT || existing.postType == PostType.LINK) {
+            require(cleanTitle.isNotBlank()) { "Title is required." }
+        }
+
+        val updated = when (existing.postType) {
+            PostType.LINK -> {
+                val normalized = UrlMetadataParser.normalizeUrl(rawUrl.orEmpty())
+                    ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL.")
+                existing.copy(
+                    communityId = communityId,
+                    flairId = flairId,
+                    title = cleanTitle,
+                    bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                    url = normalized,
+                    domainBadge = UrlMetadataParser.extractDomain(normalized),
+                )
+            }
+            PostType.VIDEO, PostType.IMAGE, PostType.TEXT -> {
+                existing.copy(
+                    communityId = communityId,
+                    flairId = flairId,
+                    title = cleanTitle,
+                    bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }
+        }
+        db.postDao().update(updated)
+        securePreferences.lastUsedCommunityId = communityId
+    }
+
+    suspend fun saveDraft(
+        existingDraftId: Long?,
+        communityId: Long,
+        flairId: Long?,
+        postType: PostType,
+        title: String,
+        bodyText: String?,
+        rawUrl: String?,
+        newVideoUri: Uri?,
+        newImageUris: List<Uri>,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanBody = bodyText?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedUrl = if (postType == PostType.LINK && !rawUrl.isNullOrBlank()) {
+            UrlMetadataParser.normalizeUrl(rawUrl)
+        } else {
+            null
+        }
+        val domain = if (postType == PostType.LINK && !rawUrl.isNullOrBlank()) {
+            UrlMetadataParser.extractDomain(rawUrl)
+        } else {
+            null
+        }
+        val existing = existingDraftId?.let { db.postDao().getById(it) }
+
+        if (existing != null && existing.isDraft) {
+            var videoPath = existing.localVideoPath
+            var thumbPath = existing.thumbnailPath
+            var imagePath = existing.localImagePath
+            var mime = existing.mimeType
+            var hash = existing.contentHash
+            var duration = existing.videoDurationMs
+            var width = existing.videoWidth
+            var height = existing.videoHeight
+            val toDeleteOld = mutableListOf<String>()
+
+            if (postType == PostType.VIDEO && newVideoUri != null) {
+                val imported = mediaStorage.importVideo(newVideoUri)
+                if (videoPath != null) toDeleteOld.add(videoPath)
+                if (thumbPath != null) toDeleteOld.add(thumbPath)
+                videoPath = imported.relativeVideoPath
+                thumbPath = imported.relativeThumbnailPath
+                mime = imported.mimeType
+                hash = imported.contentHash
+                duration = imported.durationMs
+                width = imported.width
+                height = imported.height
+            }
+
+            val importedImages = if (postType == PostType.IMAGE && newImageUris.isNotEmpty()) {
+                newImageUris.map { mediaStorage.importImage(it) }
+            } else {
+                emptyList()
+            }
+            if (importedImages.isNotEmpty()) {
+                val cover = importedImages.first()
+                imagePath = cover.relativeImagePath
+                mime = cover.mimeType
+                hash = cover.contentHash
+            }
+
+            db.postDao().update(
+                existing.copy(
+                    communityId = communityId,
+                    flairId = flairId,
+                    postType = postType,
+                    title = cleanTitle,
+                    bodyText = cleanBody,
+                    url = rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizedUrl ?: it },
+                    domainBadge = domain,
+                    localVideoPath = videoPath,
+                    localImagePath = imagePath,
+                    thumbnailPath = thumbPath,
+                    mimeType = mime,
+                    contentHash = hash,
+                    videoDurationMs = duration,
+                    videoWidth = width,
+                    videoHeight = height,
+                    isDraft = true,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            if (importedImages.isNotEmpty()) {
+                val existingCount = db.postMediaDao().getByPost(existing.id).size
+                db.postMediaDao().insertAll(
+                    importedImages.mapIndexed { idx, img ->
+                        PostMediaEntity(
+                            postId = existing.id,
+                            relativePath = img.relativeImagePath,
+                            mimeType = img.mimeType,
+                            sortOrder = existingCount + idx,
+                        )
+                    },
+                )
+            }
+            if (toDeleteOld.isNotEmpty()) {
+                mediaStorage.deleteRelativeFiles(*toDeleteOld.toTypedArray())
+            }
+            existing.id
+        } else {
+            val importedVideo = if (postType == PostType.VIDEO && newVideoUri != null) {
+                mediaStorage.importVideo(newVideoUri)
+            } else {
+                null
+            }
+            val importedImages = if (postType == PostType.IMAGE && newImageUris.isNotEmpty()) {
+                newImageUris.map { mediaStorage.importImage(it) }
+            } else {
+                emptyList()
+            }
+            val coverImg = importedImages.firstOrNull()
+            val draftId = try {
+                db.postDao().insert(
+                    PostEntity(
+                        communityId = communityId,
+                        flairId = flairId,
+                        title = cleanTitle,
+                        postType = postType,
+                        bodyText = cleanBody,
+                        url = rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizedUrl ?: it },
+                        domainBadge = domain,
+                        localVideoPath = importedVideo?.relativeVideoPath,
+                        localImagePath = coverImg?.relativeImagePath,
+                        thumbnailPath = importedVideo?.relativeThumbnailPath,
+                        mimeType = importedVideo?.mimeType ?: coverImg?.mimeType,
+                        contentHash = importedVideo?.contentHash ?: coverImg?.contentHash,
+                        videoDurationMs = importedVideo?.durationMs ?: 0L,
+                        videoWidth = importedVideo?.width ?: 0,
+                        videoHeight = importedVideo?.height ?: 0,
+                        isDraft = true,
+                    ),
+                )
+            } catch (error: Exception) {
+                mediaStorage.deleteRelativeFiles(
+                    importedVideo?.relativeVideoPath,
+                    importedVideo?.relativeThumbnailPath,
+                    *importedImages.map { it.relativeImagePath }.toTypedArray(),
+                )
+                throw error
+            }
+            if (importedImages.isNotEmpty()) {
+                db.postMediaDao().insertAll(
+                    importedImages.mapIndexed { idx, img ->
+                        PostMediaEntity(
+                            postId = draftId,
+                            relativePath = img.relativeImagePath,
+                            mimeType = img.mimeType,
+                            sortOrder = idx,
+                        )
+                    },
+                )
+            }
+            draftId
+        }
+    }
+
+    suspend fun publishDraft(
+        draftId: Long,
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        rawUrl: String?,
+        newVideoUri: Uri?,
+        newImageUris: List<Uri>,
+        deleteOriginalAfterSave: Boolean,
+    ): Long = withContext(Dispatchers.IO) {
+        val existing = db.postDao().getById(draftId)
+            ?: throw IllegalArgumentException("Draft not found.")
+        val cleanTitle = title.trim()
+        if (existing.postType == PostType.TEXT || existing.postType == PostType.LINK) {
+            require(cleanTitle.isNotBlank()) { "Title is required." }
+        }
+
+        val cleanBody = bodyText?.trim()?.takeIf { it.isNotEmpty() }
+        var videoPath = existing.localVideoPath
+        var thumbPath = existing.thumbnailPath
+        var imagePath = existing.localImagePath
+        var mime = existing.mimeType
+        var hash = existing.contentHash
+        var duration = existing.videoDurationMs
+        var width = existing.videoWidth
+        var height = existing.videoHeight
+        val oldFiles = mutableListOf<String>()
+
+        var normalizedUrl: String? = existing.url
+        var domain: String? = existing.domainBadge
+
+        when (existing.postType) {
+            PostType.LINK -> {
+                normalizedUrl = UrlMetadataParser.normalizeUrl(rawUrl.orEmpty())
+                    ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL.")
+                domain = UrlMetadataParser.extractDomain(normalizedUrl)
+            }
+            PostType.VIDEO -> {
+                if (newVideoUri != null) {
+                    val imported = mediaStorage.importVideo(newVideoUri)
+                    if (videoPath != null) oldFiles.add(videoPath)
+                    if (thumbPath != null) oldFiles.add(thumbPath)
+                    videoPath = imported.relativeVideoPath
+                    thumbPath = imported.relativeThumbnailPath
+                    mime = imported.mimeType
+                    hash = imported.contentHash
+                    duration = imported.durationMs
+                    width = imported.width
+                    height = imported.height
+                } else if (videoPath.isNullOrBlank()) {
+                    throw IllegalArgumentException("Please select a video file.")
+                }
+            }
+            PostType.IMAGE -> {
+                val existingMedia = db.postMediaDao().getByPost(draftId)
+                if (newImageUris.isNotEmpty()) {
+                    val imported = newImageUris.map { mediaStorage.importImage(it) }
+                    if (imagePath.isNullOrBlank()) {
+                        val cover = imported.first()
+                        imagePath = cover.relativeImagePath
+                        mime = cover.mimeType
+                        hash = cover.contentHash
+                    }
+                    db.postMediaDao().insertAll(
+                        imported.mapIndexed { idx, img ->
+                            PostMediaEntity(
+                                postId = draftId,
+                                relativePath = img.relativeImagePath,
+                                mimeType = img.mimeType,
+                                sortOrder = existingMedia.size + idx,
+                            )
+                        },
+                    )
+                } else if (imagePath.isNullOrBlank() && existingMedia.isEmpty()) {
+                    throw IllegalArgumentException("Please select at least one image or GIF.")
+                }
+            }
+            PostType.TEXT -> Unit
+        }
+
+        db.postDao().update(
+            existing.copy(
+                communityId = communityId,
+                flairId = flairId,
+                title = cleanTitle,
+                bodyText = cleanBody,
+                url = normalizedUrl,
+                domainBadge = domain,
+                localVideoPath = videoPath,
+                localImagePath = imagePath,
+                thumbnailPath = thumbPath,
+                mimeType = mime,
+                contentHash = hash,
+                videoDurationMs = duration,
+                videoWidth = width,
+                videoHeight = height,
+                isDraft = false,
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+        if (oldFiles.isNotEmpty()) {
+            mediaStorage.deleteRelativeFiles(*oldFiles.toTypedArray())
+        }
+        if (deleteOriginalAfterSave) {
+            if (existing.postType == PostType.VIDEO && newVideoUri != null) {
+                originalFileDeleter.deleteOriginal(newVideoUri)
+            } else if (existing.postType == PostType.IMAGE) {
+                newImageUris.forEach { originalFileDeleter.deleteOriginal(it) }
+            }
+        }
+        securePreferences.lastUsedCommunityId = communityId
+        draftId
+    }
+
+    suspend fun setWatched(postId: Long, isWatched: Boolean) = withContext(Dispatchers.IO) {
+        db.postDao().setWatched(postId, isWatched)
+    }
+
+    suspend fun setBookmarked(postId: Long, isBookmarked: Boolean) = withContext(Dispatchers.IO) {
+        db.postDao().setBookmarked(postId, isBookmarked)
+    }
+
+    suspend fun setPinned(postId: Long, isPinned: Boolean) = withContext(Dispatchers.IO) {
+        db.postDao().setPinned(postId, isPinned)
+    }
+
+    suspend fun bulkMoveToCommunity(postIds: Set<Long>, communityId: Long) = withContext(Dispatchers.IO) {
+        if (postIds.isEmpty()) return@withContext
+        db.postDao().bulkMoveToCommunity(postIds.toList(), communityId)
+        securePreferences.lastUsedCommunityId = communityId
+    }
+
+    suspend fun bulkSetFlair(postIds: Set<Long>, flairId: Long?) = withContext(Dispatchers.IO) {
+        if (postIds.isEmpty()) return@withContext
+        db.postDao().bulkSetFlair(postIds.toList(), flairId)
+    }
+
+    suspend fun bulkSetWatched(postIds: Set<Long>, isWatched: Boolean) = withContext(Dispatchers.IO) {
+        if (postIds.isEmpty()) return@withContext
+        db.postDao().bulkSetWatched(postIds.toList(), isWatched)
+    }
+
+    suspend fun bulkSetBookmarked(postIds: Set<Long>, isBookmarked: Boolean) = withContext(Dispatchers.IO) {
+        if (postIds.isEmpty()) return@withContext
+        db.postDao().bulkSetBookmarked(postIds.toList(), isBookmarked)
+    }
+
+    suspend fun bulkDeletePosts(postIds: Set<Long>) = withContext(Dispatchers.IO) {
+        postIds.forEach { deletePost(it) }
+    }
+
+    suspend fun replaceTrimmedVideo(postId: Long, tempTrimmedFile: File) = withContext(Dispatchers.IO) {
+        val existing = db.postDao().getById(postId)
+            ?: throw IllegalArgumentException("Post not found.")
+        val imported = mediaStorage.finalizeTrimmedVideo(tempTrimmedFile)
+        val oldVideo = existing.localVideoPath
+        val oldThumb = existing.thumbnailPath
+        try {
+            db.postDao().update(
+                existing.copy(
+                    localVideoPath = imported.relativeVideoPath,
+                    thumbnailPath = imported.relativeThumbnailPath,
+                    mimeType = imported.mimeType,
+                    contentHash = imported.contentHash,
+                    videoDurationMs = imported.durationMs,
+                    videoWidth = imported.width,
+                    videoHeight = imported.height,
+                ),
+            )
+        } catch (error: Exception) {
+            mediaStorage.deleteRelativeFiles(imported.relativeVideoPath, imported.relativeThumbnailPath)
+            throw error
+        }
+        mediaStorage.deleteRelativeFiles(oldVideo, oldThumb)
+    }
+
+    suspend fun saveTrimmedVideoAsNewPost(sourcePostId: Long, tempTrimmedFile: File): Long =
+        withContext(Dispatchers.IO) {
+            val source = db.postDao().getById(sourcePostId)
+                ?: throw IllegalArgumentException("Post not found.")
+            val imported = mediaStorage.finalizeTrimmedVideo(tempTrimmedFile)
+            val newTitle = if (source.title.isNotBlank()) "${source.title} (Trimmed)" else ""
+            try {
+                db.postDao().insert(
+                    PostEntity(
+                        communityId = source.communityId,
+                        flairId = source.flairId,
+                        title = newTitle,
+                        postType = PostType.VIDEO,
+                        bodyText = source.bodyText,
+                        localVideoPath = imported.relativeVideoPath,
+                        thumbnailPath = imported.relativeThumbnailPath,
+                        mimeType = imported.mimeType,
+                        contentHash = imported.contentHash,
+                        videoDurationMs = imported.durationMs,
+                        videoWidth = imported.width,
+                        videoHeight = imported.height,
+                    ),
+                )
+            } catch (error: Exception) {
+                mediaStorage.deleteRelativeFiles(imported.relativeVideoPath, imported.relativeThumbnailPath)
+                throw error
+            }
+        }
+
+    suspend fun deletePost(postId: Long) = withContext(Dispatchers.IO) {
+        val paths = db.postDao().getMediaPathsByPostId(postId)
+        val galleryPaths = db.postMediaDao().getByPost(postId).map { it.relativePath }
+        db.postDao().deleteById(postId)
+        if (paths != null) {
+            mediaStorage.deleteRelativeFiles(
+                paths.localVideoPath,
+                paths.localImagePath,
+                paths.thumbnailPath,
+            )
+        }
+        if (galleryPaths.isNotEmpty()) {
+            mediaStorage.deleteRelativeFiles(*galleryPaths.toTypedArray())
+        }
+    }
+
+    suspend fun addNote(
+        postId: Long,
+        content: String,
+        videoTimestampMs: Long?,
+        parentNoteId: Long? = null,
+    ): Long = withContext(Dispatchers.IO) {
+        val trimmed = content.trim()
+        require(trimmed.isNotBlank()) { "Note cannot be empty." }
+        db.postNoteDao().insert(
+            PostNoteEntity(
+                postId = postId,
+                parentNoteId = parentNoteId,
+                content = trimmed,
+                videoTimestampMs = videoTimestampMs?.coerceAtLeast(0L),
+            ),
+        )
+    }
+
+    suspend fun deleteNote(noteId: Long) = withContext(Dispatchers.IO) {
+        db.postNoteDao().deleteById(noteId)
+    }
+
+    suspend fun getStorageUsage(): StorageUsageStats = mediaStorage.getStorageUsage()
+
+    suspend fun cleanupOrphanedFiles(): OrphanCleanupResult = withContext(Dispatchers.IO) {
+        val postRefs = db.postDao().getAllReferencedMediaPaths()
+            .flatMap { listOfNotNull(it.localVideoPath, it.localImagePath, it.thumbnailPath) }
+        val galleryRefs = db.postMediaDao().getAllRelativePaths()
+        val avatarRefs = db.communityDao().getAllAvatarPaths()
+        mediaStorage.cleanupOrphanedFiles((postRefs + galleryRefs + avatarRefs).toSet())
+    }
+
+    suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
+        if (db.communityDao().count() == 0) {
+            getDefaultCommunityId()
+        }
+    }
+}

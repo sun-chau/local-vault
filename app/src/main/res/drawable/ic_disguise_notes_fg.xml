@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Notepad sheet -->
+    <path
+        android:fillColor="#FFF1F5F9"
+        android:pathData="M33,26h42c3.3,0 6,2.7 6,6v44c0,3.3 -2.7,6 -6,6H33c-3.3,0 -6,-2.7 -6,-6V32c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Top accent header strip -->
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M33,26h42c3.3,0 6,2.7 6,6v8H27v-8c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Note lines -->
+    <path
+        android:fillColor="#FF94A3B8"
+        android:pathData="M36,49h36v3.5H36zM36,58h36v3.5H36zM36,67h24v3.5H36z" />
+</vector>
