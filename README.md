@@ -31,7 +31,7 @@ The merged release manifest declares **only**:
 
 - **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), Decoy Mode visibility toggles, and color-coded flairs.
 - **4 Post Types:**
-  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), one active player at a time, auto-pause/release on scroll/navigation/background, seek bar, mute toggle, playback speed (`1x–2x`), orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
+  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), shared live `ExoPlayer` for seamless **Feed ↔ Post Detail ↔ Fullscreen ↔ Back** handoff, persisted resume position & auto-watched at 90%, YouTube-style gestures (live horizontal drag scrub, double-tap ±10s, hold-for-2x), `2.5.dp` hairline progress bar, `48.dp` touch targets, `Loop` / `Auto-Next` / `Off` playback modes, orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
   - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
   - `LINK`: Auto-prepends `https://`, extracts domain badges, opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
   - `TEXT`: Lightweight native Compose Markdown renderer with **8-line feed collapse** (`Show more` / `Show less`), zero WebView overhead.
@@ -52,7 +52,15 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.4)
+## Version History (v1.0 → v1.5)
+
+### v1.5.0 (`versionCode = 6`) — Seamless Playback, Fluid Gestures & Storage Breakdown
+- **Seamless Playback Continuity & Auto-Watched at 90%:** Added `posts.lastPlaybackPositionMs` (saved periodically, on pause/release, reset to `0` on completion) and automatically sets `isWatched = true` once playback crosses **90%** of `videoDurationMs`. Shared an app-scoped `FeedVideoController` in `AppContainer` so navigating **Home / Community Detail / Saved ↔ Post Detail ↔ Fullscreen ↔ Back** reuses the live `ExoPlayer` without interruption.
+- **Fluid YouTube-Style Gestures (`VideoGestureOverlay`):** Added live horizontal finger drag scrubbing (throttled ~50ms with floating `05:12 / 10:00` timestamp badge), double-tap left/right for `-10s` / `+10s` with feedback pills, and press-and-hold temporary `2x Speed` (restoring previous speed on release) across inline, detail, fullscreen, and swipe players.
+- **Minimalist Player Controls & Larger Touch Targets:** Replaced bulky seek bars with a sleek `2.5.dp` bottom-edge hairline progress bar (`5.dp` while scrubbing), auto-hide overlay buttons after **2.5s** of active playback, and enforced strict minimum **`48.dp × 48.dp`** touch targets with **`8.dp` spacing** on Mute, Speed, Loop, Fullscreen, Swipe rail buttons, and `PostCard`'s overflow menu.
+- **Loop & Auto-Next Playback Toggle:** Added `PlaybackMode` (`OFF`, `LOOP`, `AUTO_NEXT`) in `SwipePostsScreen` (cycles modes in the top overlay bar; `AUTO_NEXT` advances `VerticalPager` on video finish) and a **Loop** toggle inside `PostDetailScreen` and `FullscreenPlayerScreen`.
+- **Community Shuffle & Expandable Storage Breakdown:** Added a Random Post shuffle icon to `CommunityDetailScreen`'s top bar (prefers unwatched posts) and an expandable **Storage Breakdown** in `SettingsScreen` showing per-community byte totals and **Top 5 Largest Files**.
+- **Room Migration `6 → 7`:** Added `posts.lastPlaybackPositionMs` (schema exported at `7.json`).
 
 ### v1.4.0 (`versionCode = 5`) — Visual Grid, Compression & Thumbnail Polish
 - **Distinct Filter Chip Labels (`HomeFeedScreen` & `CommunityDetailScreen`):** Community selector now reads **`r/All ▾`** (with community icon) and post-type selector reads **`Type: All ▾`** (`Type: Videos ▾`, `Type: Photos ▾`, `Type: Links ▾`, `Type: Text ▾`) with matching icons and stronger accent container highlights when non-default filters are active.
@@ -131,6 +139,7 @@ Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalV
 | `v4` | `3 → 4` | `posts.videoWidth`, `posts.videoHeight`, `post_notes.parentNoteId` (table rebuild w/ FK) |
 | `v5` | `4 → 5` | `communities.isDecoyVisible`, `posts.isPinned`, indexed `posts.contentHash` |
 | `v6` | `5 → 6` | `communities.avatarPath`, indexed `posts.isDraft` |
+| `v7` | `6 → 7` | `posts.lastPlaybackPositionMs` |
 
 ---
 
@@ -145,7 +154,7 @@ app/src/main/java/com/localvault/app/
 │   └── storage/           # MediaStorageManager, ThumbnailGenerator, OriginalFileDeleter, UrlMetadataParser, FormatUtils
 ├── di/                    # AppContainer (manual DI)
 └── ui/
-    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaThumbnailGrid, MediaCarousel, VideoPlayer, PinPad
+    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaThumbnailGrid, MediaCarousel, VideoPlayer, VideoGestureOverlay, PinPad
     ├── navigation/        # LocalVaultApp NavHost & compact 4-item bottom bar
     ├── screens/
     │   ├── communities/   # CommunitiesScreen, CommunityDetailScreen

@@ -2,9 +2,11 @@ package com.localvault.app.data.repository
 
 import android.net.Uri
 import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.CommunityStorageItem
 import com.localvault.app.data.local.db.CommunityWithStats
 import com.localvault.app.data.local.db.DuplicatePostMatch
 import com.localvault.app.data.local.db.FlairEntity
+import com.localvault.app.data.local.db.LargeFileItem
 import com.localvault.app.data.local.db.LocalVaultDatabase
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostEntity
@@ -12,6 +14,7 @@ import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.local.db.SortOrder
+import com.localvault.app.data.local.db.StorageBreakdown
 import com.localvault.app.data.security.SecurePreferences
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.ImportedImageFiles
@@ -863,6 +866,85 @@ class VaultRepository(
 
     suspend fun setWatched(postId: Long, isWatched: Boolean) = withContext(Dispatchers.IO) {
         db.postDao().setWatched(postId, isWatched)
+    }
+
+    /**
+     * Persists playback position on a VIDEO post.
+     * - If playback completed (`completed == true`), resets position to 0 and marks watched.
+     * - If playback reached >= 90% of duration, persists position and automatically marks watched.
+     */
+    suspend fun savePlaybackProgress(
+        postId: Long,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        val safePos = if (completed) 0L else positionMs.coerceAtLeast(0L)
+        val crossedNinetyPercent = durationMs > 0L && positionMs >= (durationMs * 0.90)
+        if (completed || crossedNinetyPercent) {
+            db.postDao().setPlaybackProgressAndWatched(postId, safePos)
+        } else {
+            db.postDao().setLastPlaybackPosition(postId, safePos)
+        }
+    }
+
+    suspend fun getStorageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
+        val rows = db.postDao().getPostFileBreakdownRows(decoyOnly = isDecoy)
+        val galleryPairs = db.postMediaDao().getAllPostMediaPairs().groupBy { it.postId }
+
+        val communityTotals = linkedMapOf<Long, Triple<String, String, Long>>()
+        val fileEntries = mutableListOf<LargeFileItem>()
+        val seenPaths = mutableSetOf<String>()
+
+        rows.forEach { row ->
+            val paths = buildSet {
+                row.localVideoPath?.takeIf { it.isNotBlank() }?.let(::add)
+                row.localImagePath?.takeIf { it.isNotBlank() }?.let(::add)
+                row.thumbnailPath?.takeIf { it.isNotBlank() }?.let(::add)
+                galleryPairs[row.postId]?.forEach { add(it.relativePath) }
+            }
+            var postBytes = 0L
+            paths.forEach { rel ->
+                val f = mediaStorage.resolveRelativePath(rel)
+                if (f != null && f.exists() && f.isFile) {
+                    val sz = f.length()
+                    postBytes += sz
+                    if (seenPaths.add(rel)) {
+                        val label = row.title.ifBlank { f.name }
+                        fileEntries.add(
+                            LargeFileItem(
+                                displayLabel = label,
+                                communityName = row.communityName,
+                                sizeBytes = sz,
+                                relativePath = rel,
+                            ),
+                        )
+                    }
+                }
+            }
+            val prev = communityTotals[row.communityId]
+            communityTotals[row.communityId] = Triple(
+                row.communityName,
+                row.communityColorHex,
+                (prev?.third ?: 0L) + postBytes,
+            )
+        }
+
+        val byCommunity = communityTotals.entries
+            .map { (id, info) ->
+                CommunityStorageItem(
+                    communityId = id,
+                    communityName = info.first,
+                    colorHex = info.second,
+                    bytes = info.third,
+                )
+            }
+            .sortedByDescending { it.bytes }
+
+        StorageBreakdown(
+            byCommunity = byCommunity,
+            largestFiles = fileEntries.sortedByDescending { it.sizeBytes }.take(5),
+        )
     }
 
     suspend fun setBookmarked(postId: Long, isBookmarked: Boolean) = withContext(Dispatchers.IO) {

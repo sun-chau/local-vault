@@ -164,10 +164,19 @@ fun LocalVaultApp(appContainer: AppContainer) {
         else -> -1L
     }
 
-    // Immediately stop any active inline video on route changes or app backgrounding
+    // Keep shared video player alive across seamless Feed <-> PostDetail <-> Back handoff;
+    // stop and persist immediately when navigating elsewhere or backgrounding the app.
     DisposableEffect(navController) {
-        val navListener = NavController.OnDestinationChangedListener { _, _, _ ->
-            ActivePlaybackRegistry.stopAll()
+        val navListener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            val route = destination.route
+            val isPlaybackHandoffRoute = route == BottomTab.HOME.route ||
+                route == BottomTab.SAVED.route ||
+                route == Routes.COMMUNITY_DETAIL ||
+                route == Routes.POST_DETAIL ||
+                route == Routes.FULLSCREEN
+            if (!isPlaybackHandoffRoute) {
+                ActivePlaybackRegistry.stopAll()
+            }
         }
         val processObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -234,6 +243,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 )
                 HomeFeedScreen(
                     viewModel = vm,
+                    sharedVideoController = appContainer.sharedVideoController,
                     scrollToTopTrigger = homeScrollToTopSignal.intValue,
                     onOpenPost = { id -> navController.navigate(Routes.postDetail(id)) },
                     onEditPost = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
@@ -273,6 +283,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 )
                 SavedScreen(
                     viewModel = vm,
+                    sharedVideoController = appContainer.sharedVideoController,
                     scrollToTopTrigger = savedScrollToTopSignal.intValue,
                     onOpenPost = { id -> navController.navigate(Routes.postDetail(id)) },
                     onEditPost = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
@@ -300,6 +311,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 )
                 CommunityDetailScreen(
                     viewModel = vm,
+                    sharedVideoController = appContainer.sharedVideoController,
                     isDecoyMode = isDecoyMode,
                     onBack = { navController.popBackStack() },
                     onOpenPost = { id -> navController.navigate(Routes.postDetail(id)) },
@@ -332,6 +344,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 )
                 PostDetailScreen(
                     viewModel = vm,
+                    sharedVideoController = appContainer.sharedVideoController,
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
                     onTrimVideo = { id -> navController.navigate(Routes.trimVideo(id)) },
@@ -393,6 +406,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                     initialSpeed = speed,
                     initialMuted = muted,
                     repository = appContainer.vaultRepository,
+                    sharedVideoController = appContainer.sharedVideoController,
                     onExit = { navController.popBackStack() },
                 )
             }

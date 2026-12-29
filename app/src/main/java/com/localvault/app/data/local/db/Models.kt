@@ -22,6 +22,7 @@ data class PostCardItem(
     val videoDurationMs: Long,
     val videoWidth: Int,
     val videoHeight: Int,
+    val lastPlaybackPositionMs: Long = 0L,
     val isWatched: Boolean,
     val isBookmarked: Boolean,
     val isPinned: Boolean,
@@ -53,4 +54,39 @@ data class DuplicatePostMatch(
     val postId: Long,
     val title: String,
     val communityName: String,
+)
+
+data class PostFileBreakdownRow(
+    val postId: Long,
+    val communityId: Long,
+    val communityName: String,
+    val communityColorHex: String,
+    val title: String,
+    val localVideoPath: String?,
+    val localImagePath: String?,
+    val thumbnailPath: String?,
+)
+
+data class CommunityStorageItem(
+    val communityId: Long,
+    val communityName: String,
+    val colorHex: String,
+    val bytes: Long,
+)
+
+data class LargeFileItem(
+    val displayLabel: String,
+    val communityName: String?,
+    val sizeBytes: Long,
+    val relativePath: String,
+)
+
+data class StorageBreakdown(
+    val byCommunity: List<CommunityStorageItem>,
+    val largestFiles: List<LargeFileItem>,
+)
+
+data class PostMediaPathPair(
+    val postId: Long,
+    val relativePath: String,
 )

@@ -130,6 +130,7 @@ interface PostDao {
             p.videoDurationMs,
             p.videoWidth,
             p.videoHeight,
+            p.lastPlaybackPositionMs,
             p.isWatched,
             p.isBookmarked,
             p.isPinned,
@@ -200,6 +201,7 @@ interface PostDao {
             p.videoDurationMs,
             p.videoWidth,
             p.videoHeight,
+            p.lastPlaybackPositionMs,
             p.isWatched,
             p.isBookmarked,
             p.isPinned,
@@ -241,6 +243,7 @@ interface PostDao {
             p.videoDurationMs,
             p.videoWidth,
             p.videoHeight,
+            p.lastPlaybackPositionMs,
             p.isWatched,
             p.isBookmarked,
             p.isPinned,
@@ -310,6 +313,30 @@ interface PostDao {
     @Query("UPDATE posts SET isWatched = :isWatched WHERE id = :postId")
     suspend fun setWatched(postId: Long, isWatched: Boolean)
 
+    @Query("UPDATE posts SET lastPlaybackPositionMs = :positionMs WHERE id = :postId")
+    suspend fun setLastPlaybackPosition(postId: Long, positionMs: Long)
+
+    @Query("UPDATE posts SET lastPlaybackPositionMs = :positionMs, isWatched = 1 WHERE id = :postId")
+    suspend fun setPlaybackProgressAndWatched(postId: Long, positionMs: Long)
+
+    @Query(
+        """
+        SELECT
+            p.id AS postId,
+            p.communityId,
+            c.name AS communityName,
+            c.accentColorHex AS communityColorHex,
+            p.title,
+            p.localVideoPath,
+            p.localImagePath,
+            p.thumbnailPath
+        FROM posts p
+        INNER JOIN communities c ON c.id = p.communityId
+        WHERE (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        """,
+    )
+    suspend fun getPostFileBreakdownRows(decoyOnly: Boolean): List<PostFileBreakdownRow>
+
     @Query("UPDATE posts SET isBookmarked = :isBookmarked WHERE id = :postId")
     suspend fun setBookmarked(postId: Long, isBookmarked: Boolean)
 
@@ -351,6 +378,9 @@ interface PostMediaDao {
         """,
     )
     suspend fun getRelativePathsByCommunityId(communityId: Long): List<String>
+
+    @Query("SELECT postId, relativePath FROM post_media")
+    suspend fun getAllPostMediaPairs(): List<PostMediaPathPair>
 
     @Query("SELECT relativePath FROM post_media")
     suspend fun getAllRelativePaths(): List<String>

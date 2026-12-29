@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -239,6 +240,7 @@ class CommunityDetailViewModel(
 @Composable
 fun CommunityDetailScreen(
     viewModel: CommunityDetailViewModel,
+    sharedVideoController: FeedVideoController,
     isDecoyMode: Boolean,
     onBack: () -> Unit,
     onOpenPost: (Long) -> Unit,
@@ -277,26 +279,26 @@ fun CommunityDetailScreen(
         selectedIds = emptySet()
     }
 
-    val videoController = remember { FeedVideoController(context, scope) }
+    val videoController = sharedVideoController
     val playbackState by videoController.state.collectAsState()
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 videoController.stopAndRelease()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            videoController.stopAndRelease()
         }
     }
 
     LaunchedEffect(listState, playbackState.activePostId) {
         val activeId = playbackState.activePostId ?: return@LaunchedEffect
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.any { it.key == activeId }
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isEmpty() || visible.any { it.key == activeId }
         }
             .distinctUntilChanged()
             .collect { isVisible ->
@@ -378,6 +380,22 @@ fun CommunityDetailScreen(
                             imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                             contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
                         )
+                    }
+                    IconButton(
+                        onClick = {
+                            val pool = posts.filter { !it.isWatched }.ifEmpty { posts }
+                            val chosen = pool.randomOrNull()
+                            if (chosen != null) {
+                                if (playbackState.activePostId != chosen.id) {
+                                    videoController.stopAndRelease()
+                                }
+                                onOpenPost(chosen.id)
+                            } else {
+                                Toast.makeText(context, "No posts in this community yet.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "Open random post")
                     }
                     community?.let { current ->
                         IconButton(
@@ -515,7 +533,9 @@ fun CommunityDetailScreen(
                                 if (selectionMode) {
                                     selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
                                 } else {
-                                    videoController.stopAndRelease()
+                                    if (playbackState.activePostId != post.id) {
+                                        videoController.stopAndRelease()
+                                    }
                                     onOpenPost(post.id)
                                 }
                             },

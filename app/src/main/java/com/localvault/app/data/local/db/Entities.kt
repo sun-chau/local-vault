@@ -86,6 +86,7 @@ data class PostEntity(
     val videoDurationMs: Long = 0L,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val lastPlaybackPositionMs: Long = 0L,
     val isWatched: Boolean = false,
     val isBookmarked: Boolean = false,
     val isPinned: Boolean = false,

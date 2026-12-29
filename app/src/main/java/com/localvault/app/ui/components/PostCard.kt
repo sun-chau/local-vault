@@ -226,6 +226,7 @@ fun PostCard(
                         thumbnailFile = thumbnailFile,
                         videoFile = videoFile,
                         durationMs = post.videoDurationMs,
+                        resumePositionMs = post.lastPlaybackPositionMs,
                         videoWidth = post.videoWidth,
                         videoHeight = post.videoHeight,
                         useDynamicAspect = true,
@@ -421,17 +422,17 @@ fun PostCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Compact 36.dp single-line bottom action bar
+            // Action bar with strict 48.dp touch target for overflow menu
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp),
+                    .height(48.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CompactActionChip(
                         icon = if (post.isWatched) Icons.Rounded.CheckCircle else Icons.Outlined.CheckCircle,
@@ -456,13 +457,13 @@ fun PostCard(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = "Post options",
                             tint = VaultTextSecondary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     DropdownMenu(

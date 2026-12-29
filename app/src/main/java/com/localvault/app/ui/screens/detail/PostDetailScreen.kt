@@ -189,6 +189,7 @@ class PostDetailViewModel(
 @Composable
 fun PostDetailScreen(
     viewModel: PostDetailViewModel,
+    sharedVideoController: FeedVideoController,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
     onTrimVideo: ((Long) -> Unit)? = null,
@@ -225,7 +226,7 @@ fun PostDetailScreen(
     var exportMenuExpanded by remember { mutableStateOf(false) }
     var videoMenuExpanded by remember { mutableStateOf(false) }
 
-    val videoController = remember { FeedVideoController(context, scope) }
+    val videoController = sharedVideoController
     val playbackState by videoController.state.collectAsState()
 
     var noteInput by remember { mutableStateOf(TextFieldValue("")) }
@@ -234,16 +235,16 @@ fun PostDetailScreen(
     var replyingToNote by remember { mutableStateOf<PostNoteEntity?>(null) }
     var showDeletePostDialog by remember { mutableStateOf(false) }
 
+    // Keep playback alive when pressing Back to the feed card; stop only when app backgrounds.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 videoController.stopAndRelease()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            videoController.stopAndRelease()
         }
     }
 
@@ -636,6 +637,8 @@ fun PostDetailScreen(
                             thumbnailFile = thumbFile,
                             videoFile = videoFile,
                             durationMs = currentPost.videoDurationMs,
+                            resumePositionMs = currentPost.lastPlaybackPositionMs,
+                            showLoopToggle = true,
                             videoWidth = currentPost.videoWidth,
                             videoHeight = currentPost.videoHeight,
                             useDynamicAspect = true,

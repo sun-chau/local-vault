@@ -166,6 +166,7 @@ class SavedViewModel(
 @Composable
 fun SavedScreen(
     viewModel: SavedViewModel,
+    sharedVideoController: FeedVideoController,
     scrollToTopTrigger: Int = 0,
     onOpenPost: (Long) -> Unit,
     onEditPost: (Long) -> Unit,
@@ -200,7 +201,7 @@ fun SavedScreen(
         selectedIds = emptySet()
     }
 
-    val videoController = remember { FeedVideoController(context, scope) }
+    val videoController = sharedVideoController
     val playbackState by videoController.state.collectAsState()
 
     LaunchedEffect(scrollToTopTrigger) {
@@ -211,21 +212,21 @@ fun SavedScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 videoController.stopAndRelease()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            videoController.stopAndRelease()
         }
     }
 
     LaunchedEffect(listState, playbackState.activePostId) {
         val activeId = playbackState.activePostId ?: return@LaunchedEffect
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.any { it.key == activeId }
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isEmpty() || visible.any { it.key == activeId }
         }
             .distinctUntilChanged()
             .collect { isVisible ->
@@ -406,7 +407,9 @@ fun SavedScreen(
                                 if (selectionMode) {
                                     selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
                                 } else {
-                                    videoController.stopAndRelease()
+                                    if (playbackState.activePostId != post.id) {
+                                        videoController.stopAndRelease()
+                                    }
                                     onOpenPost(post.id)
                                 }
                             },

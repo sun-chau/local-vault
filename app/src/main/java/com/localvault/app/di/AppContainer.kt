@@ -9,12 +9,18 @@ import com.localvault.app.data.security.SecurePreferences
 import com.localvault.app.data.storage.MediaStorageManager
 import com.localvault.app.data.storage.OriginalFileDeleter
 import com.localvault.app.data.storage.ThumbnailGenerator
+import com.localvault.app.ui.components.FeedVideoController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _database = MutableStateFlow(LocalVaultDatabase.build(appContext))
     val databaseFlow: StateFlow<LocalVaultDatabase> = _database.asStateFlow()
@@ -31,6 +37,16 @@ class AppContainer(context: Context) {
         mediaStorage = mediaStorageManager,
         originalFileDeleter = originalFileDeleter,
         securePreferences = securePreferences,
+    )
+
+    val sharedVideoController = FeedVideoController(
+        context = appContext,
+        scope = appScope,
+        onPersistProgress = { postId, positionMs, durationMs, completed ->
+            appScope.launch {
+                vaultRepository.savePlaybackProgress(postId, positionMs, durationMs, completed)
+            }
+        },
     )
 
     val backupRepository = BackupRepository(

@@ -4,7 +4,9 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -25,6 +28,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonOutline
@@ -60,14 +65,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.localvault.app.data.local.db.StorageBreakdown
 import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.security.AppDisguiseManager
@@ -102,6 +110,9 @@ class SettingsViewModel(
     private val _storageStats = MutableStateFlow(StorageUsageStats(0, 0, 0, 0, 0, 0))
     val storageStats: StateFlow<StorageUsageStats> = _storageStats.asStateFlow()
 
+    private val _storageBreakdown = MutableStateFlow(StorageBreakdown(emptyList(), emptyList()))
+    val storageBreakdown: StateFlow<StorageBreakdown> = _storageBreakdown.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -111,6 +122,7 @@ class SettingsViewModel(
     fun refreshStorage() {
         viewModelScope.launch {
             _storageStats.value = vaultRepository.getStorageUsage()
+            _storageBreakdown.value = vaultRepository.getStorageBreakdown()
         }
     }
 
@@ -188,10 +200,12 @@ fun SettingsScreen(
     val lockOnScreenOff by viewModel.appLockManager.lockOnScreenOff.collectAsState()
     val canBio = remember { viewModel.appLockManager.canUseBiometric() }
     val storageStats by viewModel.storageStats.collectAsState()
+    val storageBreakdown by viewModel.storageBreakdown.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
     val busyMessage by viewModel.busyMessage.collectAsState()
 
     var activeDisguise by remember { mutableStateOf(AppDisguiseManager.getActiveDisguise(context)) }
+    var breakdownExpanded by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showDecoyPinDialog by remember { mutableStateOf(false) }
     var showDisguiseDialog by remember { mutableStateOf(false) }
@@ -419,6 +433,110 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Clean Up Orphaned Files")
+                        }
+
+                        HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { breakdownExpanded = !breakdownExpanded }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Storage Breakdown",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = VaultPrimary,
+                            )
+                            Icon(
+                                imageVector = if (breakdownExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (breakdownExpanded) "Collapse breakdown" else "Expand breakdown",
+                                tint = VaultPrimary,
+                            )
+                        }
+
+                        AnimatedVisibility(visible = breakdownExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (storageBreakdown.byCommunity.isNotEmpty()) {
+                                    Text(
+                                        text = "By Community",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = VaultTextSecondary,
+                                    )
+                                    storageBreakdown.byCommunity.forEach { item ->
+                                        val dotColor = FormatUtils.parseColorOrDefault(item.colorHex)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                androidx.compose.foundation.layout.Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor),
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = FormatUtils.formatCommunityName(item.communityName),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text(
+                                                text = FormatUtils.formatBytes(item.bytes),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = VaultTextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (storageBreakdown.largestFiles.isNotEmpty()) {
+                                    HorizontalDivider(color = VaultBorder.copy(alpha = 0.4f))
+                                    Text(
+                                        text = "Top 5 Largest Files",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = VaultTextSecondary,
+                                    )
+                                    storageBreakdown.largestFiles.forEachIndexed { idx, fileItem ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${idx + 1}. ${fileItem.displayLabel}",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                fileItem.communityName?.let { cname ->
+                                                    Text(
+                                                        text = FormatUtils.formatCommunityName(cname),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = VaultTextMuted,
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = FormatUtils.formatBytes(fileItem.sizeBytes),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = VaultPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

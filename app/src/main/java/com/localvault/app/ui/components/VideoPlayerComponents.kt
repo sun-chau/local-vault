@@ -10,19 +10,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,14 +30,13 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +62,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.localvault.app.data.local.db.PlaybackMode
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.theme.VaultPrimary
 import kotlinx.coroutines.CoroutineScope
@@ -81,7 +80,8 @@ import java.lang.ref.WeakReference
 
 /**
  * Tracks the currently active inline [FeedVideoController] across screens so starting a new
- * video, switching tabs, navigating, or backgrounding immediately stops and releases audio.
+ * video, switching tabs, or backgrounding immediately stops and releases audio while preserving
+ * seamless Feed <-> PostDetail <-> Back handoff when using the shared controller.
  */
 object ActivePlaybackRegistry {
     private var currentRef: WeakReference<FeedVideoController>? = null
@@ -124,6 +124,7 @@ data class FeedPlaybackState(
     val isPlaying: Boolean = false,
     val isMuted: Boolean = false,
     val playbackSpeed: Float = 1f,
+    val playbackMode: PlaybackMode = PlaybackMode.OFF,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val isBuffering: Boolean = false,
@@ -133,10 +134,12 @@ data class FeedPlaybackState(
 class FeedVideoController(
     context: Context,
     private val scope: CoroutineScope,
+    private val onPersistProgress: ((postId: Long, positionMs: Long, durationMs: Long, completed: Boolean) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private var exoPlayer: ExoPlayer? = null
     private var progressJob: Job? = null
+    private var lastPersistedAtMs: Long = 0L
 
     private val _state = MutableStateFlow(FeedPlaybackState())
     val state: StateFlow<FeedPlaybackState> = _state.asStateFlow()
@@ -146,16 +149,23 @@ class FeedVideoController(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.value = _state.value.copy(isPlaying = isPlaying)
-            if (isPlaying) startProgressPolling() else stopProgressPolling()
+            if (isPlaying) {
+                startProgressPolling()
+            } else {
+                stopProgressPolling()
+                persistCurrent(completed = false)
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = exoPlayer
+            val dur = p?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
             _state.value = _state.value.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING,
-                durationMs = p?.duration?.takeIf { it > 0L } ?: _state.value.durationMs,
+                durationMs = dur,
             )
             if (playbackState == Player.STATE_ENDED) {
+                persistCurrent(completed = true)
                 p?.seekTo(0L)
                 p?.pause()
                 _state.value = _state.value.copy(positionMs = 0L, isPlaying = false)
@@ -174,20 +184,41 @@ class FeedVideoController(
             p.addListener(playerListener)
             p.volume = if (_state.value.isMuted) 0f else 1f
             p.setPlaybackSpeed(_state.value.playbackSpeed)
+            p.repeatMode = if (_state.value.playbackMode == PlaybackMode.LOOP) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
             exoPlayer = p
         }
     }
 
-    fun playPost(postId: Long, videoFile: File, fallbackDurationMs: Long, startPositionMs: Long = 0L) {
+    fun playPost(
+        postId: Long,
+        videoFile: File,
+        fallbackDurationMs: Long,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true,
+    ) {
         if (!videoFile.exists()) {
             _state.value = _state.value.copy(activePostId = postId, hasError = true, isPlaying = false)
             return
         }
         val current = _state.value
         if (current.activePostId == postId && exoPlayer != null && !current.hasError) {
-            togglePlayPause()
+            if (startPositionMs > 0L && kotlin.math.abs(current.positionMs - startPositionMs) > 1_000L) {
+                seekTo(startPositionMs)
+            }
+            if (autoPlay && !current.isPlaying) {
+                exoPlayer?.play()
+            } else if (!autoPlay) {
+                togglePlayPause()
+            }
             return
         }
+
+        // Persist previous video's position before switching
+        persistCurrent(completed = false)
 
         val p = ensurePlayer()
         ActivePlaybackRegistry.setActive(this)
@@ -196,14 +227,21 @@ class FeedVideoController(
         p.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
         p.volume = if (current.isMuted) 0f else 1f
         p.setPlaybackSpeed(current.playbackSpeed)
-        if (startPositionMs > 0L) {
-            p.seekTo(startPositionMs)
+        p.repeatMode = if (current.playbackMode == PlaybackMode.LOOP) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        val safeStart = startPositionMs.coerceAtLeast(0L)
+        if (safeStart > 0L) {
+            p.seekTo(safeStart)
         }
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = autoPlay
+        lastPersistedAtMs = System.currentTimeMillis()
         _state.value = current.copy(
             activePostId = postId,
-            positionMs = startPositionMs,
+            positionMs = safeStart,
             durationMs = fallbackDurationMs,
             isBuffering = true,
             hasError = false,
@@ -237,7 +275,47 @@ class FeedVideoController(
         _state.value = _state.value.copy(playbackSpeed = speed)
     }
 
+    /** Temporarily applies playback speed (e.g. hold-to-2x) without overwriting the saved preference. */
+    fun setTemporarySpeed(speed: Float) {
+        exoPlayer?.setPlaybackSpeed(speed)
+    }
+
+    fun toggleLoopMode() {
+        val nextMode = if (_state.value.playbackMode == PlaybackMode.LOOP) {
+            PlaybackMode.OFF
+        } else {
+            PlaybackMode.LOOP
+        }
+        exoPlayer?.repeatMode = if (nextMode == PlaybackMode.LOOP) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        _state.value = _state.value.copy(playbackMode = nextMode)
+    }
+
+    fun setPlaybackMode(mode: PlaybackMode) {
+        exoPlayer?.repeatMode = if (mode == PlaybackMode.LOOP) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        _state.value = _state.value.copy(playbackMode = mode)
+    }
+
+    fun persistCurrent(completed: Boolean) {
+        val current = _state.value
+        val postId = current.activePostId ?: return
+        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: current.positionMs
+        val dur = exoPlayer?.duration?.takeIf { it > 0L } ?: current.durationMs
+        if (dur > 0L || completed || pos > 0L) {
+            onPersistProgress?.invoke(postId, pos, dur, completed)
+            lastPersistedAtMs = System.currentTimeMillis()
+        }
+    }
+
     fun stopAndRelease() {
+        persistCurrent(completed = false)
         stopProgressPolling()
         ActivePlaybackRegistry.clearIfMatches(this)
         exoPlayer?.pause()
@@ -260,12 +338,18 @@ class FeedVideoController(
             while (isActive) {
                 val p = exoPlayer
                 if (p != null) {
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    val dur = p.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.value = _state.value.copy(
-                        positionMs = p.currentPosition.coerceAtLeast(0L),
-                        durationMs = p.duration.takeIf { it > 0L } ?: _state.value.durationMs,
+                        positionMs = pos,
+                        durationMs = dur,
                     )
+                    val now = System.currentTimeMillis()
+                    if (now - lastPersistedAtMs >= 3_000L) {
+                        persistCurrent(completed = false)
+                    }
                 }
-                delay(250L)
+                delay(200L)
             }
         }
     }
@@ -287,6 +371,8 @@ fun InlineVideoPlayerBox(
     playbackState: FeedPlaybackState,
     onOpenFullscreen: (positionMs: Long, speed: Float, muted: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    resumePositionMs: Long = 0L,
+    showLoopToggle: Boolean = false,
     videoWidth: Int = 0,
     videoHeight: Int = 0,
     useDynamicAspect: Boolean = false,
@@ -295,7 +381,6 @@ fun InlineVideoPlayerBox(
     var controlsVisible by remember(isActive) { mutableStateOf(true) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
 
     // Dynamically match video aspect ratio (clamped 3:4 portrait to 16:9 landscape),
     // falling back to thumbnail dimensions for pre-v4 videos when metadata is missing.
@@ -330,9 +415,10 @@ fun InlineVideoPlayerBox(
 
     val effectiveAspectRatio = if (useDynamicAspect) fallbackAspectRatio else 16f / 9f
 
+    // Auto-hide overlay buttons after 2.5 seconds of active playback
     LaunchedEffect(controlsVisible, playbackState.isPlaying, isActive, speedMenuExpanded, isScrubbing) {
         if (isActive && controlsVisible && playbackState.isPlaying && !speedMenuExpanded && !isScrubbing) {
-            delay(3000L)
+            delay(2_500L)
             controlsVisible = false
         }
     }
@@ -353,13 +439,13 @@ fun InlineVideoPlayerBox(
                     .fillMaxSize()
                     .clickable {
                         if (videoFile != null) {
-                            controller.playPost(postId, videoFile, durationMs)
+                            controller.playPost(postId, videoFile, durationMs, startPositionMs = resumePositionMs)
                         }
                     },
                 contentScale = ContentScale.Crop,
             )
 
-            // Center Play button
+            // Center Play button (56.dp >= 48.dp)
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -367,7 +453,7 @@ fun InlineVideoPlayerBox(
                     .background(Color.Black.copy(alpha = 0.62f))
                     .clickable {
                         if (videoFile != null) {
-                            controller.playPost(postId, videoFile, durationMs)
+                            controller.playPost(postId, videoFile, durationMs, startPositionMs = resumePositionMs)
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -380,7 +466,7 @@ fun InlineVideoPlayerBox(
                 )
             }
 
-            // Duration badge
+            // Duration badge (and hairline resume bar if partially watched)
             if (durationMs > 0L) {
                 Surface(
                     modifier = Modifier
@@ -390,7 +476,11 @@ fun InlineVideoPlayerBox(
                     shape = RoundedCornerShape(6.dp),
                 ) {
                     Text(
-                        text = FormatUtils.formatDuration(durationMs),
+                        text = if (resumePositionMs > 1_000L) {
+                            "${FormatUtils.formatDuration(resumePositionMs)} / ${FormatUtils.formatDuration(durationMs)}"
+                        } else {
+                            FormatUtils.formatDuration(durationMs)
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
@@ -398,9 +488,20 @@ fun InlineVideoPlayerBox(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+
+                if (resumePositionMs > 0L) {
+                    HairlineVideoProgressBar(
+                        progress = (resumePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                        isScrubbing = false,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
         } else {
             val activePlayer = controller.player
+            val effectiveDuration = playbackState.durationMs.coerceAtLeast(durationMs).coerceAtLeast(1L)
+            val progress = (playbackState.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
+
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -429,16 +530,20 @@ fun InlineVideoPlayerBox(
                 },
             )
 
-            // Tap layer to toggle overlay controls
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() },
-                    ) {
-                        controlsVisible = !controlsVisible
-                    },
+            // Fluid YouTube-style gesture layer (single tap, double-tap ±10s, hold 2x, live drag scrub)
+            VideoGestureOverlay(
+                positionMs = playbackState.positionMs,
+                durationMs = effectiveDuration,
+                currentSpeed = playbackState.playbackSpeed,
+                enabled = !playbackState.hasError,
+                onSingleTap = { controlsVisible = !controlsVisible },
+                onSeekLive = { target -> controller.seekTo(target) },
+                onSeekFinished = { target ->
+                    controller.seekTo(target)
+                    controller.persistCurrent(completed = false)
+                },
+                onTempSpeedChange = { speed -> controller.setTemporarySpeed(speed) },
+                onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
             )
 
             if (playbackState.isBuffering) {
@@ -460,31 +565,32 @@ fun InlineVideoPlayerBox(
                 )
             }
 
+            // Minimalist overlay controls with strict 48.dp x 48.dp touch targets and 8.dp spacing
             AnimatedVisibility(
-                visible = controlsVisible && !playbackState.hasError,
+                visible = controlsVisible && !playbackState.hasError && !isScrubbing,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Subtle dark scrim for readable controls
+                    // Subtle bottom scrim for readable controls
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(78.dp)
+                            .height(72.dp)
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f)),
                                 ),
                             ),
                     )
 
-                    // Center Play/Pause
+                    // Center Play/Pause (56.dp >= 48.dp)
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(50.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.58f))
                             .clickable { controller.togglePlayPause() },
@@ -494,132 +600,127 @@ fun InlineVideoPlayerBox(
                             imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
                             tint = Color.White,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(32.dp),
                         )
                     }
 
-                    // Bottom bar: seek + time + mute + speed + fullscreen
-                    Column(
+                    // Bottom bar: timestamp + 48.dp touch-target buttons spaced 8.dp apart
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(start = 10.dp, end = 4.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        val effectiveDuration = playbackState.durationMs.coerceAtLeast(durationMs).coerceAtLeast(1L)
-                        val progress = if (isScrubbing) {
-                            scrubFraction
-                        } else {
-                            (playbackState.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
-                        }
-                        Slider(
-                            value = progress,
-                            onValueChange = { fraction ->
-                                isScrubbing = true
-                                scrubFraction = fraction
-                            },
-                            onValueChangeFinished = {
-                                controller.seekTo((scrubFraction * effectiveDuration).toLong())
-                                isScrubbing = false
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = VaultPrimary,
-                                activeTrackColor = VaultPrimary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                        Text(
+                            text = "${FormatUtils.formatDuration(playbackState.positionMs)} / ${FormatUtils.formatDuration(effectiveDuration)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = Color.White,
+                                fontWeight = FontWeight.Medium,
                             ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(24.dp),
                         )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val shownPos = if (isScrubbing) {
-                                (scrubFraction * effectiveDuration).toLong()
-                            } else {
-                                playbackState.positionMs
-                            }
-                            Text(
-                                text = "${FormatUtils.formatDuration(shownPos)} / ${FormatUtils.formatDuration(effectiveDuration)}",
-                                style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                            )
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (showLoopToggle) {
+                                val loopActive = playbackState.playbackMode == PlaybackMode.LOOP
                                 IconButton(
-                                    onClick = { controller.toggleMute() },
-                                    modifier = Modifier.size(32.dp),
+                                    onClick = { controller.toggleLoopMode() },
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (playbackState.isMuted) {
-                                            Icons.AutoMirrored.Rounded.VolumeOff
-                                        } else {
-                                            Icons.AutoMirrored.Rounded.VolumeUp
-                                        },
-                                        contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
+                                        imageVector = Icons.Rounded.RepeatOne,
+                                        contentDescription = if (loopActive) "Loop on" else "Loop off",
+                                        tint = if (loopActive) VaultPrimary else Color.White,
+                                        modifier = Modifier.size(22.dp),
                                     )
                                 }
+                            }
 
-                                Box {
-                                    Surface(
-                                        color = Color.White.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(6.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { speedMenuExpanded = true },
-                                    ) {
-                                        Text(
-                                            text = formatSpeedLabel(playbackState.playbackSpeed),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            IconButton(
+                                onClick = { controller.toggleMute() },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (playbackState.isMuted) {
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 48.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { speedMenuExpanded = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = formatSpeedLabel(playbackState.playbackSpeed),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = speedMenuExpanded,
+                                    onDismissRequest = { speedMenuExpanded = false },
+                                ) {
+                                    PlaybackSpeedOptions.forEach { speed ->
+                                        DropdownMenuItem(
+                                            text = { Text(formatSpeedLabel(speed)) },
+                                            onClick = {
+                                                controller.setSpeed(speed)
+                                                speedMenuExpanded = false
+                                            },
                                         )
                                     }
-                                    DropdownMenu(
-                                        expanded = speedMenuExpanded,
-                                        onDismissRequest = { speedMenuExpanded = false },
-                                    ) {
-                                        PlaybackSpeedOptions.forEach { speed ->
-                                            DropdownMenuItem(
-                                                text = { Text(formatSpeedLabel(speed)) },
-                                                onClick = {
-                                                    controller.setSpeed(speed)
-                                                    speedMenuExpanded = false
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
+                            }
 
-                                Spacer(modifier = Modifier.width(2.dp))
-
-                                IconButton(
-                                    onClick = {
-                                        val pos = playbackState.positionMs
-                                        val speed = playbackState.playbackSpeed
-                                        val muted = playbackState.isMuted
-                                        controller.stopAndRelease()
-                                        onOpenFullscreen(pos, speed, muted)
-                                    },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Fullscreen,
-                                        contentDescription = "Fullscreen",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
+                            IconButton(
+                                onClick = {
+                                    val pos = playbackState.positionMs
+                                    val speed = playbackState.playbackSpeed
+                                    val muted = playbackState.isMuted
+                                    controller.persistCurrent(completed = false)
+                                    onOpenFullscreen(pos, speed, muted)
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = "Fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                )
                             }
                         }
                     }
                 }
             }
+
+            // Minimalist 2.5.dp hairline progress bar pinned to very bottom edge
+            HairlineVideoProgressBar(
+                progress = progress,
+                isScrubbing = isScrubbing,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }

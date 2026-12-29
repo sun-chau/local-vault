@@ -46,6 +46,8 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -54,8 +56,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,6 +90,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.localvault.app.data.local.db.PlaybackMode
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
@@ -101,11 +102,13 @@ import com.localvault.app.ui.components.ActivePlaybackRegistry
 import com.localvault.app.ui.components.CommunityPill
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.HairlineVideoProgressBar
 import com.localvault.app.ui.components.LocalThumbnailImage
 import com.localvault.app.ui.components.MarkdownText
 import com.localvault.app.ui.components.MediaCarousel
 import com.localvault.app.ui.components.PlaybackSpeedOptions
 import com.localvault.app.ui.components.VaultMediaExporter
+import com.localvault.app.ui.components.VideoGestureOverlay
 import com.localvault.app.ui.components.ZoomableMediaImage
 import com.localvault.app.ui.components.formatSpeedLabel
 import com.localvault.app.ui.theme.VaultAmber
@@ -175,12 +178,13 @@ fun SwipePostsScreen(
 
     var isMuted by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var playbackMode by remember { mutableStateOf(PlaybackMode.LOOP) }
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
+    var autoAdvanceToken by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
         ActivePlaybackRegistry.stopAll()
@@ -194,6 +198,24 @@ fun SwipePostsScreen(
         }
     }
 
+    val pagerState = rememberPagerState(pageCount = { posts.size })
+    val settledIndex = if (posts.isNotEmpty()) pagerState.settledPage.coerceIn(0, posts.lastIndex) else 0
+    val activePost = posts.getOrNull(settledIndex)
+
+    LaunchedEffect(playbackMode) {
+        player.repeatMode = if (playbackMode == PlaybackMode.LOOP) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+    }
+
+    LaunchedEffect(autoAdvanceToken) {
+        if (autoAdvanceToken > 0L && playbackMode == PlaybackMode.AUTO_NEXT && settledIndex < posts.lastIndex) {
+            pagerState.animateScrollToPage(settledIndex + 1)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -203,6 +225,17 @@ fun SwipePostsScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val d = player.duration
                 if (d > 0L) durationMs = d
+                if (playbackState == Player.STATE_ENDED) {
+                    val finishedPost = activePost
+                    if (finishedPost != null) {
+                        scope.launch {
+                            repository.savePlaybackProgress(finishedPost.id, 0L, d.coerceAtLeast(finishedPost.videoDurationMs), completed = true)
+                        }
+                    }
+                    if (playbackMode == PlaybackMode.AUTO_NEXT) {
+                        autoAdvanceToken++
+                    }
+                }
             }
         }
         val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -219,17 +252,22 @@ fun SwipePostsScreen(
         }
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(player, activePost?.id) {
+        var lastSave = 0L
         while (isActive) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            if (player.duration > 0L) durationMs = player.duration
-            delay(250L)
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            positionMs = pos
+            val dur = player.duration.takeIf { it > 0L } ?: durationMs
+            if (dur > 0L) durationMs = dur
+            val now = System.currentTimeMillis()
+            val cur = activePost
+            if (cur != null && cur.postType == PostType.VIDEO && isPlaying && now - lastSave >= 3_000L) {
+                lastSave = now
+                repository.savePlaybackProgress(cur.id, pos, dur, completed = false)
+            }
+            delay(200L)
         }
     }
-
-    val pagerState = rememberPagerState(pageCount = { posts.size })
-    val settledIndex = if (posts.isNotEmpty()) pagerState.settledPage.coerceIn(0, posts.lastIndex) else 0
-    val activePost = posts.getOrNull(settledIndex)
 
     // Scroll back to top and stop video whenever quick type filter changes
     LaunchedEffect(typeFilter) {
@@ -258,6 +296,14 @@ fun SwipePostsScreen(
                 player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
                 player.volume = if (isMuted) 0f else 1f
                 player.setPlaybackSpeed(playbackSpeed)
+                player.repeatMode = if (playbackMode == PlaybackMode.LOOP) {
+                    Player.REPEAT_MODE_ONE
+                } else {
+                    Player.REPEAT_MODE_OFF
+                }
+                if (activePost.lastPlaybackPositionMs > 0L) {
+                    player.seekTo(activePost.lastPlaybackPositionMs)
+                }
                 player.prepare()
                 player.playWhenReady = true
             }
@@ -337,17 +383,32 @@ fun SwipePostsScreen(
                                 )
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        indication = null,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                    ) {
-                                        if (isCurrentPage) {
-                                            if (player.isPlaying) player.pause() else player.play()
-                                        }
-                                    },
+                            VideoGestureOverlay(
+                                positionMs = positionMs,
+                                durationMs = durationMs.coerceAtLeast(post.videoDurationMs).coerceAtLeast(1L),
+                                currentSpeed = playbackSpeed,
+                                enabled = isCurrentPage,
+                                onSingleTap = {
+                                    if (player.isPlaying) player.pause() else player.play()
+                                },
+                                onSeekLive = { target ->
+                                    player.seekTo(target)
+                                    positionMs = target
+                                },
+                                onSeekFinished = { target ->
+                                    player.seekTo(target)
+                                    positionMs = target
+                                    scope.launch {
+                                        repository.savePlaybackProgress(
+                                            post.id,
+                                            target,
+                                            durationMs.coerceAtLeast(post.videoDurationMs),
+                                            completed = false,
+                                        )
+                                    }
+                                },
+                                onTempSpeedChange = { speed -> player.setPlaybackSpeed(speed) },
+                                onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
                             )
 
                             if (isCurrentPage && !isPlaying) {
@@ -738,36 +799,16 @@ fun SwipePostsScreen(
                         }
                         if (post.postType == PostType.VIDEO && isCurrentPage) {
                             val safeDuration = durationMs.coerceAtLeast(post.videoDurationMs).coerceAtLeast(1L)
-                            val progress = if (isScrubbing) {
-                                scrubFraction
-                            } else {
-                                (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                            }
-                            Slider(
-                                value = progress,
-                                onValueChange = { fraction ->
-                                    isScrubbing = true
-                                    scrubFraction = fraction
-                                },
-                                onValueChangeFinished = {
-                                    val target = (scrubFraction * safeDuration).toLong()
-                                    player.seekTo(target)
-                                    positionMs = target
-                                    isScrubbing = false
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = VaultPrimary,
-                                    activeTrackColor = VaultPrimary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(26.dp),
-                            )
-                            val shownPos = if (isScrubbing) (scrubFraction * safeDuration).toLong() else positionMs
+                            val progress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "${FormatUtils.formatDuration(shownPos)} / ${FormatUtils.formatDuration(safeDuration)}",
+                                text = "${FormatUtils.formatDuration(positionMs)} / ${FormatUtils.formatDuration(safeDuration)}",
                                 style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.85f)),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            HairlineVideoProgressBar(
+                                progress = progress,
+                                isScrubbing = isScrubbing,
                             )
                         }
                     }
@@ -813,17 +854,62 @@ fun SwipePostsScreen(
                         style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
                     )
                 }
-                if (posts.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(end = 10.dp),
+                ) {
+                    // Compact Playback Mode cycle chip: Loop / Auto-Next / Off
                     Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
+                        color = if (playbackMode != PlaybackMode.OFF) VaultPrimary.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.padding(end = 10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                playbackMode = when (playbackMode) {
+                                    PlaybackMode.LOOP -> PlaybackMode.AUTO_NEXT
+                                    PlaybackMode.AUTO_NEXT -> PlaybackMode.OFF
+                                    PlaybackMode.OFF -> PlaybackMode.LOOP
+                                }
+                            },
                     ) {
-                        Text(
-                            text = "${settledIndex + 1} / ${posts.size}",
-                            style = MaterialTheme.typography.labelMedium.copy(color = Color.White),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val modeIcon = when (playbackMode) {
+                                PlaybackMode.LOOP -> Icons.Rounded.RepeatOne
+                                PlaybackMode.AUTO_NEXT -> Icons.Rounded.SkipNext
+                                PlaybackMode.OFF -> Icons.Rounded.PlayArrow
+                            }
+                            Icon(
+                                imageVector = modeIcon,
+                                contentDescription = "Playback mode",
+                                tint = if (playbackMode != PlaybackMode.OFF) VaultPrimary else Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = playbackMode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (playbackMode != PlaybackMode.OFF) VaultPrimary else Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    }
+
+                    if (posts.isNotEmpty()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = "${settledIndex + 1} / ${posts.size}",
+                                style = MaterialTheme.typography.labelMedium.copy(color = Color.White),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -866,7 +952,7 @@ private fun SwipeRailButton(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.52f)),
             contentAlignment = Alignment.Center,

@@ -54,7 +54,7 @@ class BackupRepository(
 
         val manifestJson = JSONObject().apply {
             put("app", "LocalVault")
-            put("schemaVersion", 6)
+            put("schemaVersion", 7)
             put("createdAt", System.currentTimeMillis())
             put("videoCount", videoFiles.size)
             put("imageCount", imageFiles.size)

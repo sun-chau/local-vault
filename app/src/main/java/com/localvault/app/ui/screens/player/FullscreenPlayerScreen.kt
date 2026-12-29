@@ -3,7 +3,6 @@ package com.localvault.app.ui.screens.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -11,19 +10,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,21 +29,19 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,21 +61,22 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.localvault.app.data.local.db.PlaybackMode
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
+import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.components.HairlineVideoProgressBar
 import com.localvault.app.ui.components.PlaybackSpeedOptions
+import com.localvault.app.ui.components.VideoGestureOverlay
 import com.localvault.app.ui.components.formatSpeedLabel
 import com.localvault.app.ui.theme.VaultPrimary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -93,78 +88,52 @@ fun FullscreenPlayerScreen(
     initialSpeed: Float,
     initialMuted: Boolean,
     repository: VaultRepository,
+    sharedVideoController: FeedVideoController,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val playbackState by sharedVideoController.state.collectAsState()
     var title by remember { mutableStateOf("") }
-    var videoPath by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var isMuted by remember { mutableStateOf(initialMuted) }
-    var speed by remember { mutableFloatStateOf(initialSpeed) }
-    var positionMs by remember { mutableLongStateOf(startPositionMs) }
-    var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
     var targetOrientation by remember { mutableStateOf<Int?>(null) }
-
-    val player = remember {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            volume = if (initialMuted) 0f else 1f
-            setPlaybackSpeed(initialSpeed)
-        }
-    }
 
     LaunchedEffect(postId) {
         val post = repository.getPostById(postId)
         title = post?.title.orEmpty()
-        videoPath = post?.localVideoPath
-        durationMs = post?.videoDurationMs ?: 0L
-        val file = repository.resolveMediaFile(videoPath)
+        val file = repository.resolveMediaFile(post?.localVideoPath)
         if (file != null && file.exists()) {
-            // Detect natural video orientation (accounting for rotation metadata) before playback starts
             targetOrientation = detectVideoOrientation(file)
-            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-            if (startPositionMs > 0L) player.seekTo(startPositionMs)
-            player.prepare()
-            player.playWhenReady = true
+            // Seamless handoff: reuse the live playing ExoPlayer if already active on this post!
+            if (sharedVideoController.state.value.activePostId != postId || sharedVideoController.player == null) {
+                sharedVideoController.setSpeed(initialSpeed)
+                if (sharedVideoController.state.value.isMuted != initialMuted) {
+                    sharedVideoController.toggleMute()
+                }
+                sharedVideoController.playPost(
+                    postId = postId,
+                    videoFile = file,
+                    fallbackDurationMs = post?.videoDurationMs ?: 0L,
+                    startPositionMs = startPositionMs.takeIf { it > 0L } ?: (post?.lastPlaybackPositionMs ?: 0L),
+                    autoPlay = true,
+                )
+            }
         }
     }
 
-    // Apply orientation once detected (portrait for vertical videos, landscape for horizontal/square)
     LaunchedEffect(activity, targetOrientation) {
         val orientation = targetOrientation ?: return@LaunchedEffect
         activity?.requestedOrientation = orientation
     }
 
-    // Hide system bars while in fullscreen and restore UNSPECIFIED orientation on exit
-    DisposableEffect(activity) {
-        val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
-
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, player) {
+    // Listen for natural video size changes to stay orientation-aware
+    DisposableEffect(sharedVideoController.player) {
+        val p = sharedVideoController.player
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val d = player.duration
-                if (d > 0L) durationMs = d
-            }
-
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     @Suppress("DEPRECATION")
@@ -185,69 +154,91 @@ fun FullscreenPlayerScreen(
                 }
             }
         }
+        p?.addListener(listener)
+        onDispose { p?.removeListener(listener) }
+    }
+
+    // Hide system bars while in fullscreen and restore UNSPECIFIED orientation on exit
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
-                player.pause()
+            if (event == Lifecycle.Event.ON_STOP) {
+                sharedVideoController.stopAndRelease()
             }
         }
-        player.addListener(listener)
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            player.removeListener(listener)
-            player.release()
         }
     }
 
-    LaunchedEffect(player) {
-        while (isActive) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            if (player.duration > 0L) durationMs = player.duration
-            delay(250L)
-        }
-    }
-
-    LaunchedEffect(controlsVisible, isPlaying, speedMenuExpanded, isScrubbing) {
-        if (controlsVisible && isPlaying && !speedMenuExpanded && !isScrubbing) {
-            delay(3200L)
+    // Auto-hide controls after 2.5 seconds of active playback
+    LaunchedEffect(controlsVisible, playbackState.isPlaying, speedMenuExpanded, isScrubbing) {
+        if (controlsVisible && playbackState.isPlaying && !speedMenuExpanded && !isScrubbing) {
+            delay(2_500L)
             controlsVisible = false
         }
     }
+
+    val activePlayer = sharedVideoController.player
+    val safeDuration = playbackState.durationMs.coerceAtLeast(1L)
+    val progress = (playbackState.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    this.player = player
-                }
-            },
-            onRelease = { view -> view.player = null },
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                ) {
-                    controlsVisible = !controlsVisible
+        if (activePlayer != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        this.player = activePlayer
+                    }
                 },
+                update = { view ->
+                    if (view.player !== activePlayer) view.player = activePlayer
+                },
+                onRelease = { view -> view.player = null },
+            )
+        }
+
+        // Fluid YouTube-style gesture overlay
+        VideoGestureOverlay(
+            positionMs = playbackState.positionMs,
+            durationMs = safeDuration,
+            currentSpeed = playbackState.playbackSpeed,
+            enabled = activePlayer != null,
+            onSingleTap = { controlsVisible = !controlsVisible },
+            onSeekLive = { target -> sharedVideoController.seekTo(target) },
+            onSeekFinished = { target ->
+                sharedVideoController.seekTo(target)
+                sharedVideoController.persistCurrent(completed = false)
+            },
+            onTempSpeedChange = { speed -> sharedVideoController.setTemporarySpeed(speed) },
+            onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
         )
 
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && !isScrubbing,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -255,7 +246,7 @@ fun FullscreenPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f))
+                    .background(Color.Black.copy(alpha = 0.22f))
                     .safeDrawingPadding(),
             ) {
                 // Top bar
@@ -268,10 +259,13 @@ fun FullscreenPlayerScreen(
                                 listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent),
                             ),
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onExit) {
+                    IconButton(
+                        onClick = onExit,
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Exit fullscreen",
@@ -294,21 +288,19 @@ fun FullscreenPlayerScreen(
                         .size(68.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.58f))
-                        .clickable {
-                            if (player.isPlaying) player.pause() else player.play()
-                        },
+                        .clickable { sharedVideoController.togglePlayPause() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
                         tint = Color.White,
                         modifier = Modifier.size(40.dp),
                     )
                 }
 
-                // Bottom controls
-                Column(
+                // Bottom controls with strict 48.dp touch targets and 8.dp spacing
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
@@ -317,113 +309,106 @@ fun FullscreenPlayerScreen(
                                 listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f)),
                             ),
                         )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    val safeDuration = durationMs.coerceAtLeast(1L)
-                    val progress = if (isScrubbing) {
-                        scrubFraction
-                    } else {
-                        (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                    }
-                    Slider(
-                        value = progress,
-                        onValueChange = { fraction ->
-                            isScrubbing = true
-                            scrubFraction = fraction
-                        },
-                        onValueChangeFinished = {
-                            val target = (scrubFraction * safeDuration).toLong()
-                            player.seekTo(target)
-                            positionMs = target
-                            isScrubbing = false
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = VaultPrimary,
-                            activeTrackColor = VaultPrimary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(26.dp),
+                    Text(
+                        text = "${FormatUtils.formatDuration(playbackState.positionMs)} / ${FormatUtils.formatDuration(safeDuration)}",
+                        style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
                     )
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val shownPos = if (isScrubbing) (scrubFraction * safeDuration).toLong() else positionMs
-                        Text(
-                            text = "${FormatUtils.formatDuration(shownPos)} / ${FormatUtils.formatDuration(safeDuration)}",
-                            style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
-                        )
+                        val loopActive = playbackState.playbackMode == PlaybackMode.LOOP
+                        IconButton(
+                            onClick = { sharedVideoController.toggleLoopMode() },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RepeatOne,
+                                contentDescription = if (loopActive) "Loop on" else "Loop off",
+                                tint = if (loopActive) VaultPrimary else Color.White,
+                            )
+                        }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    isMuted = !isMuted
-                                    player.volume = if (isMuted) 0f else 1f
+                        IconButton(
+                            onClick = { sharedVideoController.toggleMute() },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (playbackState.isMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
                                 },
+                                contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .widthIn(min = 48.dp)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { speedMenuExpanded = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(6.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (isMuted) {
-                                        Icons.AutoMirrored.Rounded.VolumeOff
-                                    } else {
-                                        Icons.AutoMirrored.Rounded.VolumeUp
-                                    },
-                                    contentDescription = if (isMuted) "Unmute" else "Mute",
-                                    tint = Color.White,
+                                Text(
+                                    text = formatSpeedLabel(playbackState.playbackSpeed),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
-
-                            Box {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.18f),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { speedMenuExpanded = true },
-                                ) {
-                                    Text(
-                                        text = formatSpeedLabel(speed),
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            color = Color.White,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            DropdownMenu(
+                                expanded = speedMenuExpanded,
+                                onDismissRequest = { speedMenuExpanded = false },
+                            ) {
+                                PlaybackSpeedOptions.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(formatSpeedLabel(option)) },
+                                        onClick = {
+                                            sharedVideoController.setSpeed(option)
+                                            speedMenuExpanded = false
+                                        },
                                     )
                                 }
-                                DropdownMenu(
-                                    expanded = speedMenuExpanded,
-                                    onDismissRequest = { speedMenuExpanded = false },
-                                ) {
-                                    PlaybackSpeedOptions.forEach { option ->
-                                        DropdownMenuItem(
-                                            text = { Text(formatSpeedLabel(option)) },
-                                            onClick = {
-                                                speed = option
-                                                player.setPlaybackSpeed(option)
-                                                speedMenuExpanded = false
-                                            },
-                                        )
-                                    }
-                                }
                             }
+                        }
 
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            IconButton(onClick = onExit) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FullscreenExit,
-                                    contentDescription = "Exit fullscreen",
-                                    tint = Color.White,
-                                )
-                            }
+                        IconButton(
+                            onClick = onExit,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White,
+                            )
                         }
                     }
                 }
             }
         }
+
+        // Minimalist 2.5.dp hairline progress bar along very bottom edge
+        HairlineVideoProgressBar(
+            progress = progress,
+            isScrubbing = isScrubbing,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding(),
+        )
     }
 }
 

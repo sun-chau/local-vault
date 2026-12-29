@@ -248,6 +248,7 @@ class HomeFeedViewModel(
 @Composable
 fun HomeFeedScreen(
     viewModel: HomeFeedViewModel,
+    sharedVideoController: FeedVideoController,
     scrollToTopTrigger: Int = 0,
     onOpenPost: (Long) -> Unit,
     onEditPost: (Long) -> Unit,
@@ -289,7 +290,7 @@ fun HomeFeedScreen(
         selectedIds = emptySet()
     }
 
-    val videoController = remember { FeedVideoController(context, scope) }
+    val videoController = sharedVideoController
     val playbackState by videoController.state.collectAsState()
 
     LaunchedEffect(filter.communityId) {
@@ -302,17 +303,16 @@ fun HomeFeedScreen(
         }
     }
 
-    // Pause and release player when leaving screen or backgrounding
+    // Pause only on explicit app backgrounding; allow seamless handoff to PostDetail / Fullscreen
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 videoController.stopAndRelease()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            videoController.stopAndRelease()
         }
     }
 
@@ -320,7 +320,8 @@ fun HomeFeedScreen(
     LaunchedEffect(listState, playbackState.activePostId) {
         val activeId = playbackState.activePostId ?: return@LaunchedEffect
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.any { it.key == activeId }
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isEmpty() || visible.any { it.key == activeId }
         }
             .distinctUntilChanged()
             .collect { isVisible ->
@@ -740,7 +741,9 @@ fun HomeFeedScreen(
                                 if (selectionMode) {
                                     selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
                                 } else {
-                                    videoController.stopAndRelease()
+                                    if (playbackState.activePostId != post.id) {
+                                        videoController.stopAndRelease()
+                                    }
                                     onOpenPost(post.id)
                                 }
                             },

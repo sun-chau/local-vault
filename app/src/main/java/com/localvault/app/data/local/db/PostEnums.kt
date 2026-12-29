@@ -12,3 +12,9 @@ enum class SortOrder(val label: String) {
     OLDEST("Oldest"),
     UNWATCHED_FIRST("Unwatched First"),
 }
+
+enum class PlaybackMode(val label: String) {
+    OFF("Off"),
+    LOOP("Loop"),
+    AUTO_NEXT("Auto-Next"),
+}
