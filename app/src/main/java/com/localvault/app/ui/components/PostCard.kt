@@ -32,8 +32,10 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -123,6 +125,7 @@ fun PostCard(
     onTrimVideo: (() -> Unit)? = null,
     onResetThumbnail: (() -> Unit)? = null,
     onMoveToCommunity: (() -> Unit)? = null,
+    onAddToCollection: (() -> Unit)? = null,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
@@ -310,6 +313,30 @@ fun PostCard(
                             style = MaterialTheme.typography.bodyMedium,
                             color = VaultTextSecondary,
                             maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                PostType.AUDIO -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val audioFile = remember(post.localVideoPath) { resolveMediaFile(post.localVideoPath) }
+                    InlineAudioPlayerCard(
+                        postId = post.id,
+                        audioFile = audioFile,
+                        durationMs = post.videoDurationMs,
+                        resumePositionMs = post.lastPlaybackPositionMs,
+                        mimeType = post.mimeType,
+                        controller = videoController,
+                        playbackState = playbackState,
+                    )
+                    if (!post.bodyText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        MarkdownText(
+                            text = post.bodyText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VaultTextSecondary,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -558,7 +585,7 @@ fun PostCard(
                                     },
                                 )
                             }
-                        } else if ((post.postType == PostType.VIDEO || post.postType == PostType.IMAGE) && onSaveToDevice != null) {
+                        } else if ((post.postType == PostType.VIDEO || post.postType == PostType.IMAGE || post.postType == PostType.AUDIO) && onSaveToDevice != null) {
                             DropdownMenuItem(
                                 text = { Text("Save to Device") },
                                 leadingIcon = {
@@ -591,6 +618,18 @@ fun PostCard(
                                 onClick = {
                                     menuExpanded = false
                                     onResetThumbnail()
+                                },
+                            )
+                        }
+                        if (onAddToCollection != null) {
+                            DropdownMenuItem(
+                                text = { Text("Add to Collection") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddToCollection()
                                 },
                             )
                         }
@@ -723,6 +762,7 @@ fun CompactClassicPostRow(
     onTogglePinned: (() -> Unit)? = null,
     onResetThumbnail: (() -> Unit)? = null,
     onMoveToCommunity: (() -> Unit)? = null,
+    onAddToCollection: (() -> Unit)? = null,
     onShowMediaInfo: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -883,6 +923,16 @@ fun CompactClassicPostRow(
                                     },
                                 )
                             }
+                            if (onAddToCollection != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Add to Collection") },
+                                    leadingIcon = { Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onAddToCollection()
+                                    },
+                                )
+                            }
                             if (onMoveToCommunity != null) {
                                 DropdownMenuItem(
                                     text = { Text("Move to Community") },
@@ -983,6 +1033,33 @@ fun CompactClassicPostRow(
                             ) {
                                 Text(
                                     text = "1/${mediaItems.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    PostType.AUDIO -> {
+                        Icon(
+                            imageVector = Icons.Rounded.AudioFile,
+                            contentDescription = "Audio",
+                            tint = VaultPrimary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        if (post.videoDurationMs > 0L) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp),
+                            ) {
+                                Text(
+                                    text = FormatUtils.formatDuration(post.videoDurationMs),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold,

@@ -52,7 +52,31 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.8.0)
+## Version History (v1.0 → v1.9.0)
+
+### v1.9.0 (`versionCode = 14`) — Feature-Complete Pre-v2.0 Release (Milestones 1.9A & 1.9B)
+
+**Milestone 1.9A — Saved Collections, `AUDIO` Posts & AES-256 Encrypted Backups**
+- **Instagram-Style Saved Collections (`SavedCollectionEntity` & `CollectionPostCrossRef`):**
+  - Added normalized `saved_collections` and `collection_post_cross_ref` tables (cascading FKs, Decoy-aware queries).
+  - Updated `SavedScreen` with `Unwatched` | `All Saved` | `Collections` (2-column visual grid showing a `2×2` cover thumbnail collage and item count per collection, drill-in folder view, and delete controls).
+  - Added `Add to Collection` menu action and `CollectionPickerDialog` across Home, Communities, Saved, and Post Detail with inline `+ New Collection` creation.
+- **New `AUDIO` Post Type (`PostType.AUDIO`):**
+  - Supports importing and Share-to-App (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` for `audio/*`) for `.mp3`, `.m4a`, `.wav`, `.ogg`, and `.aac` files into `filesDir/vault_audio/` (with `.nomedia` and SHA-256 duplicate hash check).
+  - Added `Audio` tab in `CreatePostScreen`, `Type: Audio` filter chip, sleek `InlineAudioPlayerCard` (play/pause, `HairlineVideoProgressBar` seek, duration, `1x–2x` speed, and timestamped notes in `PostDetailScreen`) powered by the shared `ExoPlayer`, single-file **Save to Device** export, trash/grid/classic rows, Storage Breakdown, orphan cleanup, and `.zip` backup support.
+- **Optional Password-Protected Encrypted `.zip` Backups (`BackupCrypto`):**
+  - Pure JDK `AES/GCM/NoPadding` (256-bit key via `PBKDF2WithHmacSHA256`, 120,000 iterations, random salt & IV) wrapping the inner `.zip` with an `encrypted.flag` marker and `payload.enc` entry—zero extra network libraries.
+  - Added `"Encrypt backup with password"` toggle on Export `.zip` and automatic password unlock prompt on Import `.zip` (compatible with both Merge and Replace All).
+
+**Milestone 1.9B — `#Hashtag` Related Posts, Creation Dates, Reader Controls & Vault Insights**
+- **Global `#Hashtag` Index & Smart Related Posts:**
+  - Clickable `#hashtags` in Markdown jump straight to Home and filter the feed to that tag via `LocalHashtagClickHandler`.
+  - Added a compact **Related Posts** section at the bottom of `PostDetailScreen` showing the top 1–2 matching posts ranked by shared `#hashtag` overlap (with same community/flair fallback).
+- **Community Creation Date:** Displays formatted creation dates (`"Created Dec 30, 2026"`) on `CommunitiesScreen` cards and inside `CommunityDetailScreen`'s collapsible banner header.
+- **Reader Typography Controls (`Aa`):** Added a compact `Aa` popover in `PostDetailScreen`'s top bar to adjust Font Size (`Small`, `Normal`, `Large`) and Line Spacing (`Compact`, `Normal`, `Relaxed`), persisted in `SecurePreferences` and applied live to `TEXT` post bodies and personal notes.
+- **Fast-Scroll Date Pill & Offline Vault Insights:** Added a floating month/year badge (`Dec 2026`) while fast-scrolling `Newest`/`Oldest` feeds in `HomeFeedScreen`, plus a **Vault Insights** summary card in `SettingsScreen` showing total posts by type, overall Watched completion % bar, and top 3 most active communities.
+- **Room Migration `10 → 11`:** Added `saved_collections` and `collection_post_cross_ref` (schema exported at `11.json`, all existing user data preserved).
+- **Security:** `FLAG_SECURE` remains unconditionally active on `MainActivity` and `ShareReceiverActivity`; zero network permissions.
 
 ### v1.8.0 (`versionCode = 13`) — Community Banners, Dark Theme Presets, Classic Density & Micro-Polish
 - **Collapsible Community Banners (`CommunityEntity.bannerPath` & `CommunityDetailScreen`):**
@@ -224,6 +248,7 @@ Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalV
 | `v8` | `7 → 8` | `communities.isPinned`, indexed `posts.deletedAt` |
 | `v9` | `8 → 9` | New `post_links` table (cascading FK) + single-link backfill |
 | `v10` | `9 → 10` | `communities.bannerPath` (`vault_banners/`) |
+| `v11` | `10 → 11` | New `saved_collections` & `collection_post_cross_ref` tables; `PostType.AUDIO` (`vault_audio/`) |
 
 ---
 
@@ -270,8 +295,9 @@ app/src/main/java/com/localvault/app/
 ./gradlew :app:testDebugUnitTest
 ```
 Includes unit tests for:
+- `BackupCryptoTest` (2 tests — AES-256-GCM round-trip encryption/decryption & wrong password rejection)
 - `FormatUtilsTest` (4 tests — duration, relative time, formatting, hash/UUID filename filtering)
-- `MarkdownParserTest` (8 tests — headings, bold/italic/strikethrough/code, nested formatting, `---` dividers, inline titles, lists, checklists, tables with alignments/CRLF/escaped pipes/inline code, quotes, inline `[text](url)` & bare links, toolbar helpers)
+- `MarkdownParserTest` (9 tests — headings, bold/italic/strikethrough/code, nested formatting, `---` dividers, inline titles, `#hashtags`, lists, checklists, tables with alignments/CRLF/escaped pipes/inline code, quotes, inline `[text](url)` & bare links, toolbar helpers)
 - `PinCryptoTest` (3 tests — PBKDF2 hashing, verification, validation)
 - `UrlMetadataParserTest` (4 tests — `https://` auto-prepend, domain extraction, safe schemes, shared text parsing)
 

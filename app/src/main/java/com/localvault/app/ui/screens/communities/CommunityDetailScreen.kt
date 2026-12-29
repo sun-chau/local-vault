@@ -88,6 +88,7 @@ import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SavedCollectionEntity
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.VaultRepository
@@ -95,6 +96,7 @@ import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.components.BulkChangeFlairDialog
 import com.localvault.app.ui.components.BulkMoveCommunityDialog
 import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.CollectionPickerDialog
 import com.localvault.app.ui.components.ColorPickerRow
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
@@ -179,6 +181,19 @@ class CommunityDetailViewModel(
 
     val linksMap: StateFlow<Map<Long, List<PostLinkEntity>>> = repository.observeAllPostLinksMap()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val collections: StateFlow<List<SavedCollectionEntity>> = repository.observeSavedCollections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun observeCollectionIdsForPost(postId: Long) = repository.observeCollectionIdsForPost(postId)
+
+    fun createCollection(name: String, onCreated: (Long?) -> Unit) {
+        viewModelScope.launch { onCreated(runCatching { repository.createSavedCollection(name) }.getOrNull()) }
+    }
+
+    fun setPostCollections(postId: Long, ids: Set<Long>) {
+        viewModelScope.launch { repository.setPostCollections(postId, ids) }
+    }
 
     fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> =
         repository.effectiveMediaList(post, map)
@@ -350,6 +365,7 @@ fun CommunityDetailScreen(
     val posts by viewModel.posts.collectAsState()
     val mediaMap by viewModel.mediaMap.collectAsState()
     val linksMap by viewModel.linksMap.collectAsState()
+    val collections by viewModel.collections.collectAsState()
 
     var showFlairsDialog by remember { mutableStateOf(false) }
     var showEditCommunityDialog by remember { mutableStateOf(false) }
@@ -357,6 +373,7 @@ fun CommunityDetailScreen(
     var pendingDeletePost by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMovePost by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingCollectionPost by remember { mutableStateOf<PostCardItem?>(null) }
 
     val exportCommunityLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -684,10 +701,16 @@ fun CommunityDetailScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                val createdLabel = remember(current.createdAt) {
+                                    java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+                                        .format(java.util.Date(current.createdAt))
+                                }
                                 Text(
-                                    text = "${posts.size} post${if (posts.size == 1) "" else "s"} • $unwatchedCount unwatched",
+                                    text = "${posts.size} post${if (posts.size == 1) "" else "s"} • $unwatchedCount unwatched • Created $createdLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = VaultTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -817,6 +840,7 @@ fun CommunityDetailScreen(
                                 }
                             },
                             onMoveToCommunity = { pendingMovePost = post },
+                            onAddToCollection = { pendingCollectionPost = post },
                             selectionMode = selectionMode,
                             isSelected = post.id in selectedIds,
                             onLongClick = {
@@ -890,6 +914,22 @@ fun CommunityDetailScreen(
                 },
             )
         }
+    }
+
+    pendingCollectionPost?.let { post ->
+        val assignedIds by remember(post.id) { viewModel.observeCollectionIdsForPost(post.id) }
+            .collectAsState(initial = emptyList())
+        CollectionPickerDialog(
+            collections = collections,
+            initialSelectedIds = assignedIds.toSet(),
+            onCreateCollection = { name, cb -> viewModel.createCollection(name, cb) },
+            onSave = { selected ->
+                viewModel.setPostCollections(post.id, selected)
+                pendingCollectionPost = null
+                Toast.makeText(context, "Updated collections.", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { pendingCollectionPost = null },
+        )
     }
 
     pendingMovePost?.let { post ->

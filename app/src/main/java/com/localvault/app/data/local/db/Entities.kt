@@ -174,3 +174,41 @@ data class PostNoteEntity(
     val videoTimestampMs: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(
+    tableName = "saved_collections",
+    indices = [Index(value = ["name"], unique = true)],
+)
+data class SavedCollectionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "collection_post_cross_ref",
+    primaryKeys = ["collectionId", "postId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = SavedCollectionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["collectionId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = PostEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["postId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["collectionId"]),
+        Index(value = ["postId"]),
+    ],
+)
+data class CollectionPostCrossRef(
+    val collectionId: Long,
+    val postId: Long,
+)

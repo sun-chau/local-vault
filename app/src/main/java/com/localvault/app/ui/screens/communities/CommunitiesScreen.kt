@@ -514,10 +514,16 @@ private fun CommunityRowCard(
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
+                val createdLabel = remember(community.createdAt) {
+                    java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+                        .format(java.util.Date(community.createdAt))
+                }
                 Text(
-                    text = "${community.postCount} post${if (community.postCount == 1) "" else "s"} • ${community.unwatchedCount} unwatched",
+                    text = "${community.postCount} post${if (community.postCount == 1) "" else "s"} • ${community.unwatchedCount} unwatched • Created $createdLabel",
                     style = MaterialTheme.typography.labelMedium,
                     color = VaultTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box {

@@ -2,36 +2,62 @@ package com.localvault.app.ui.screens.saved
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,27 +78,39 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import androidx.compose.foundation.lazy.LazyListState
 import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SavedCollectionEntity
+import com.localvault.app.data.local.db.SavedCollectionWithStats
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.ui.components.BulkChangeFlairDialog
 import com.localvault.app.ui.components.BulkMoveCommunityDialog
 import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.CollectionPickerDialog
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.LocalThumbnailCache
+import com.localvault.app.ui.components.LocalThumbnailImage
 import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.MediaThumbnailGrid
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.VaultMediaExporter
+import com.localvault.app.ui.components.VaultMediaImage
 import com.localvault.app.ui.theme.VaultBackground
+import com.localvault.app.ui.theme.VaultBorder
+import com.localvault.app.ui.theme.VaultError
+import com.localvault.app.ui.theme.VaultSurface
+import com.localvault.app.ui.theme.VaultSurfaceVariant
+import com.localvault.app.ui.theme.VaultTextMuted
 import com.localvault.app.ui.theme.VaultTextPrimary
+import com.localvault.app.ui.theme.VaultTextSecondary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -82,6 +120,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+enum class SavedTabMode(val label: String) {
+    UNWATCHED("Unwatched"),
+    ALL_SAVED("All Saved"),
+    COLLECTIONS("Collections"),
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SavedViewModel(
@@ -97,8 +141,62 @@ class SavedViewModel(
         _isGridView.value = !_isGridView.value
     }
 
+    private val _tabMode = MutableStateFlow(SavedTabMode.UNWATCHED)
+    val tabMode: StateFlow<SavedTabMode> = _tabMode.asStateFlow()
+
+    private val _activeCollectionId = MutableStateFlow<Long?>(null)
+    val activeCollectionId: StateFlow<Long?> = _activeCollectionId.asStateFlow()
+
     private val _onlyUnwatched = MutableStateFlow(true)
     val onlyUnwatched: StateFlow<Boolean> = _onlyUnwatched.asStateFlow()
+
+    val collectionsWithStats: StateFlow<List<SavedCollectionWithStats>> = repository.observeSavedCollectionsWithStats()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val allCollections: StateFlow<List<SavedCollectionEntity>> = repository.observeSavedCollections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val collectionPosts: StateFlow<List<PostCardItem>> = _activeCollectionId
+        .flatMapLatest { id ->
+            if (id != null) {
+                repository.observePostsInCollection(id)
+            } else {
+                kotlinx.coroutines.flow.flowOf(emptyList())
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setTabMode(mode: SavedTabMode) {
+        _tabMode.value = mode
+        if (mode != SavedTabMode.COLLECTIONS) {
+            _activeCollectionId.value = null
+            _onlyUnwatched.value = (mode == SavedTabMode.UNWATCHED)
+        }
+    }
+
+    fun openCollection(collectionId: Long?) {
+        _activeCollectionId.value = collectionId
+    }
+
+    fun createCollection(name: String, onCreated: (Long?) -> Unit) {
+        viewModelScope.launch {
+            val id = runCatching { repository.createSavedCollection(name) }.getOrNull()
+            onCreated(id)
+        }
+    }
+
+    fun deleteCollection(collectionId: Long) {
+        viewModelScope.launch {
+            repository.deleteSavedCollection(collectionId)
+            if (_activeCollectionId.value == collectionId) _activeCollectionId.value = null
+        }
+    }
+
+    fun observeCollectionIdsForPost(postId: Long) = repository.observeCollectionIdsForPost(postId)
+
+    fun setPostCollections(postId: Long, ids: Set<Long>) {
+        viewModelScope.launch { repository.setPostCollections(postId, ids) }
+    }
 
     val posts: StateFlow<List<PostCardItem>> = _onlyUnwatched
         .flatMapLatest { unwatched ->
@@ -222,7 +320,14 @@ fun SavedScreen(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val onlyUnwatched by viewModel.onlyUnwatched.collectAsState()
-    val posts by viewModel.posts.collectAsState()
+    val tabMode by viewModel.tabMode.collectAsState()
+    val activeCollectionId by viewModel.activeCollectionId.collectAsState()
+    val collectionsWithStats by viewModel.collectionsWithStats.collectAsState()
+    val allCollections by viewModel.allCollections.collectAsState()
+    val collectionPosts by viewModel.collectionPosts.collectAsState()
+    val feedPosts by viewModel.posts.collectAsState()
+    val posts = if (tabMode == SavedTabMode.COLLECTIONS && activeCollectionId != null) collectionPosts else feedPosts
+    val activeCollection = collectionsWithStats.firstOrNull { it.id == activeCollectionId }
     val allUnwatchedPosts by viewModel.allUnwatchedPosts.collectAsState()
     val mediaMap by viewModel.mediaMap.collectAsState()
     val linksMap by viewModel.linksMap.collectAsState()
@@ -231,6 +336,8 @@ fun SavedScreen(
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMovePost by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingCollectionPost by remember { mutableStateOf<PostCardItem?>(null) }
+    var showCreateCollectionDialog by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
@@ -300,7 +407,19 @@ fun SavedScreen(
                     scrolledContainerColor = com.localvault.app.ui.theme.VaultSurface,
                     titleContentColor = VaultTextPrimary,
                 ),
-                title = { Text("Watch Later", style = MaterialTheme.typography.titleLarge) },
+                title = {
+                    Text(
+                        text = activeCollection?.name ?: "Watch Later",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
+                navigationIcon = {
+                    if (activeCollection != null) {
+                        IconButton(onClick = { viewModel.openCollection(null) }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Collections")
+                        }
+                    }
+                },
                 actions = {
                     IconButton(
                         onClick = {
@@ -351,32 +470,161 @@ fun SavedScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding()),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = onlyUnwatched,
-                        onClick = { viewModel.setOnlyUnwatched(true) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    ) {
-                        Text("Unwatched")
-                    }
-                    SegmentedButton(
-                        selected = !onlyUnwatched,
-                        onClick = { viewModel.setOnlyUnwatched(false) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    ) {
-                        Text("All Saved")
+            if (activeCollection == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SavedTabMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = tabMode == mode,
+                                onClick = { viewModel.setTabMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = SavedTabMode.entries.size),
+                            ) {
+                                Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = com.localvault.app.ui.theme.VaultSurfaceVariant)
+            HorizontalDivider(thickness = 1.dp, color = VaultSurfaceVariant)
 
-            if (posts.isEmpty()) {
+            if (tabMode == SavedTabMode.COLLECTIONS && activeCollection == null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${collectionsWithStats.size} collection(s)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = VaultTextSecondary,
+                        )
+                        OutlinedButton(onClick = { showCreateCollectionDialog = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Collection")
+                        }
+                    }
+                    if (collectionsWithStats.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            EmptyVaultState(
+                                icon = Icons.Rounded.CollectionsBookmark,
+                                title = "No collections yet",
+                                subtitle = "Group bookmarked posts into Instagram-style folders with 2×2 cover collages.",
+                                actionLabel = "New Collection",
+                                onAction = { showCreateCollectionDialog = true },
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            gridItems(collectionsWithStats, key = { it.id }) { collection ->
+                                Surface(
+                                    color = VaultSurface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, VaultBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { viewModel.openCollection(collection.id) },
+                                ) {
+                                    Column {
+                                        // 2x2 cover collage
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .background(VaultSurfaceVariant),
+                                        ) {
+                                            if (collection.coverThumbPaths.isEmpty()) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CollectionsBookmark,
+                                                    contentDescription = null,
+                                                    tint = VaultTextMuted,
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .align(Alignment.Center),
+                                                )
+                                            } else {
+                                                Column(modifier = Modifier.fillMaxSize()) {
+                                                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                        CoverCollageCell(
+                                                            path = collection.coverThumbPaths.getOrNull(0),
+                                                            resolve = viewModel::resolveMediaFile,
+                                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                        )
+                                                        CoverCollageCell(
+                                                            path = collection.coverThumbPaths.getOrNull(1),
+                                                            resolve = viewModel::resolveMediaFile,
+                                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                        )
+                                                    }
+                                                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                        CoverCollageCell(
+                                                            path = collection.coverThumbPaths.getOrNull(2),
+                                                            resolve = viewModel::resolveMediaFile,
+                                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                        )
+                                                        CoverCollageCell(
+                                                            path = collection.coverThumbPaths.getOrNull(3),
+                                                            resolve = viewModel::resolveMediaFile,
+                                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = collection.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${collection.itemCount} item(s)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VaultTextMuted,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.deleteCollection(collection.id) },
+                                                modifier = Modifier.size(30.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete collection",
+                                                    tint = VaultTextMuted,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (posts.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyVaultState(
                         icon = Icons.Rounded.Bookmarks,
@@ -470,6 +718,7 @@ fun SavedScreen(
                                 }
                             },
                             onMoveToCommunity = { pendingMovePost = post },
+                            onAddToCollection = { pendingCollectionPost = post },
                             selectionMode = selectionMode,
                             isSelected = post.id in selectedIds,
                             onLongClick = {
@@ -498,6 +747,66 @@ fun SavedScreen(
                 }
             }
         }
+    }
+
+    if (showCreateCollectionDialog) {
+        var colName by remember { mutableStateOf("") }
+        var colErr by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showCreateCollectionDialog = false },
+            containerColor = VaultSurface,
+            title = { Text("New Collection", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = colName,
+                        onValueChange = {
+                            colName = it
+                            colErr = null
+                        },
+                        label = { Text("Collection name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!colErr.isNullOrBlank()) {
+                        Text(colErr.orEmpty(), style = MaterialTheme.typography.labelSmall, color = VaultError)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = colName.isNotBlank(),
+                    onClick = {
+                        viewModel.createCollection(colName) { id ->
+                            if (id != null) {
+                                showCreateCollectionDialog = false
+                            } else {
+                                colErr = "A collection with this name already exists."
+                            }
+                        }
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateCollectionDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingCollectionPost?.let { post ->
+        val assignedIds by remember(post.id) { viewModel.observeCollectionIdsForPost(post.id) }
+            .collectAsState(initial = emptyList())
+        CollectionPickerDialog(
+            collections = allCollections,
+            initialSelectedIds = assignedIds.toSet(),
+            onCreateCollection = { name, cb -> viewModel.createCollection(name, cb) },
+            onSave = { selected ->
+                viewModel.setPostCollections(post.id, selected)
+                pendingCollectionPost = null
+                onShowMessage("Updated collections")
+            },
+            onDismiss = { pendingCollectionPost = null },
+        )
     }
 
     pendingMovePost?.let { post ->
@@ -594,5 +903,40 @@ fun SavedScreen(
             },
             onDismiss = { showBulkDeleteDialog = false },
         )
+    }
+}
+
+@Composable
+private fun CoverCollageCell(
+    path: String?,
+    resolve: (String?) -> java.io.File?,
+    modifier: Modifier = Modifier,
+) {
+    val file = remember(path) { resolve(path) }
+    Box(
+        modifier = modifier
+            .padding(0.5.dp)
+            .background(VaultSurfaceVariant),
+    ) {
+        if (file != null && file.exists()) {
+            val isThumb = path?.startsWith("vault_thumbs/") == true
+            if (isThumb) {
+                LocalThumbnailImage(
+                    file = file,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                VaultMediaImage(
+                    file = file,
+                    mimeType = null,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    showGifBadge = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
     }
 }

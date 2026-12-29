@@ -89,6 +89,7 @@ import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.SavedCollectionEntity
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.security.SecurePreferences
@@ -96,6 +97,7 @@ import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.components.BulkChangeFlairDialog
 import com.localvault.app.ui.components.BulkMoveCommunityDialog
 import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.CollectionPickerDialog
 import com.localvault.app.ui.components.CompactClassicPostRow
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
@@ -186,6 +188,19 @@ class HomeFeedViewModel(
 
     val linksMap: StateFlow<Map<Long, List<PostLinkEntity>>> = repository.observeAllPostLinksMap()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val collections: StateFlow<List<SavedCollectionEntity>> = repository.observeSavedCollections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun observeCollectionIdsForPost(postId: Long) = repository.observeCollectionIdsForPost(postId)
+
+    fun createCollection(name: String, onCreated: (Long?) -> Unit) {
+        viewModelScope.launch { onCreated(runCatching { repository.createSavedCollection(name) }.getOrNull()) }
+    }
+
+    fun setPostCollections(postId: Long, ids: Set<Long>) {
+        viewModelScope.launch { repository.setPostCollections(postId, ids) }
+    }
 
     fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> =
         repository.effectiveMediaList(post, map)
@@ -292,6 +307,8 @@ fun HomeFeedScreen(
     viewModel: HomeFeedViewModel,
     sharedVideoController: FeedVideoController,
     scrollToTopTrigger: Int = 0,
+    pendingSearchTag: String? = null,
+    onConsumePendingSearchTag: () -> Unit = {},
     onOpenPost: (Long) -> Unit,
     onEditPost: (Long) -> Unit,
     onTrimVideo: (Long) -> Unit = {},
@@ -317,6 +334,7 @@ fun HomeFeedScreen(
     val linksMap by viewModel.linksMap.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
     val feedDensity by viewModel.feedDensity.collectAsState()
+    val collections by viewModel.collections.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     var searchExpanded by remember { mutableStateOf(filter.searchQuery.isNotEmpty()) }
@@ -326,6 +344,7 @@ fun HomeFeedScreen(
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMovePost by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingCollectionPost by remember { mutableStateOf<PostCardItem?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
@@ -347,6 +366,14 @@ fun HomeFeedScreen(
         if (scrollToTopTrigger > 0) {
             listState.animateScrollToItem(0)
         }
+    }
+
+    LaunchedEffect(pendingSearchTag) {
+        val tag = pendingSearchTag?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        searchExpanded = true
+        viewModel.applyRecentSearch(tag)
+        listState.scrollToItem(0)
+        onConsumePendingSearchTag()
     }
 
     // Note: Do NOT stop playback on NavBackStackEntry ON_STOP (which fires during navigation pushes/pops).
@@ -776,6 +803,7 @@ fun HomeFeedScreen(
                     )
                 }
             } else {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(bottom = 12.dp),
@@ -818,6 +846,7 @@ fun HomeFeedScreen(
                                     }
                                 },
                                 onMoveToCommunity = { pendingMovePost = post },
+                                onAddToCollection = { pendingCollectionPost = post },
                                 onShowMediaInfo = { pendingMediaInfo = post },
                                 onEdit = { onEditPost(post.id) },
                                 onDelete = { pendingDelete = post },
@@ -876,6 +905,7 @@ fun HomeFeedScreen(
                                 }
                             },
                             onMoveToCommunity = { pendingMovePost = post },
+                            onAddToCollection = { pendingCollectionPost = post },
                             selectionMode = selectionMode,
                             isSelected = post.id in selectedIds,
                             onLongClick = {
@@ -903,8 +933,61 @@ fun HomeFeedScreen(
                         }
                     }
                 }
+
+                // Floating fast-scroll month/year date pill for Newest / Oldest feeds
+                val showDatePill = listState.isScrollInProgress &&
+                    (filter.sortOrder == SortOrder.NEWEST || filter.sortOrder == SortOrder.OLDEST) &&
+                    posts.size > 4
+                val firstVisiblePost = posts.getOrNull(listState.firstVisibleItemIndex)
+                val datePillLabel = remember(firstVisiblePost?.createdAt) {
+                    firstVisiblePost?.let {
+                        java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.getDefault())
+                            .format(java.util.Date(it.createdAt))
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showDatePill && !datePillLabel.isNullOrBlank(),
+                    enter = androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp),
+                ) {
+                    Surface(
+                        color = VaultSurface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, VaultBorder),
+                        shadowElevation = 4.dp,
+                    ) {
+                        Text(
+                            text = datePillLabel.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = VaultPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                }
             }
         }
+    }
+
+    pendingCollectionPost?.let { post ->
+        val assignedIds by remember(post.id) { viewModel.observeCollectionIdsForPost(post.id) }
+            .collectAsState(initial = emptyList())
+        CollectionPickerDialog(
+            collections = collections,
+            initialSelectedIds = assignedIds.toSet(),
+            onCreateCollection = { name, cb -> viewModel.createCollection(name, cb) },
+            onSave = { selected ->
+                viewModel.setPostCollections(post.id, selected)
+                pendingCollectionPost = null
+                Toast.makeText(context, "Updated collections.", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { pendingCollectionPost = null },
+        )
     }
 
     pendingMovePost?.let { post ->

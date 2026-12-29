@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -78,6 +79,7 @@ fun PostTypeFilterPill(
         null -> "Type: All"
         PostType.VIDEO -> "Type: Videos"
         PostType.IMAGE -> "Type: Photos"
+        PostType.AUDIO -> "Type: Audio"
         PostType.LINK -> "Type: Links"
         PostType.TEXT -> "Type: Text"
     }
@@ -85,6 +87,7 @@ fun PostTypeFilterPill(
         null -> Icons.Rounded.FilterList
         PostType.VIDEO -> Icons.Rounded.VideoLibrary
         PostType.IMAGE -> Icons.Rounded.Image
+        PostType.AUDIO -> Icons.Rounded.AudioFile
         PostType.LINK -> Icons.Rounded.Link
         PostType.TEXT -> Icons.AutoMirrored.Rounded.Article
     }
@@ -138,6 +141,7 @@ fun PostTypeFilterPill(
                 null to "All Types",
                 PostType.VIDEO to "Videos",
                 PostType.IMAGE to "Photos",
+                PostType.AUDIO to "Audio",
                 PostType.LINK to "Links",
                 PostType.TEXT to "Text",
             )

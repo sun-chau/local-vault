@@ -6,6 +6,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.localvault.app.data.local.db.CommunitySortOrder
 import com.localvault.app.data.local.db.FeedDensity
+import com.localvault.app.data.local.db.ReaderFontScale
+import com.localvault.app.data.local.db.ReaderLineSpacing
 import org.json.JSONArray
 
 class SecurePreferences(context: Context) {
@@ -120,6 +122,18 @@ class SecurePreferences(context: Context) {
             prefs.edit().putString(KEY_FEED_DENSITY, value).apply()
         }
 
+    var readerFontScaleName: String
+        get() = prefs.getString(KEY_READER_FONT_SCALE, ReaderFontScale.NORMAL.name) ?: ReaderFontScale.NORMAL.name
+        set(value) {
+            prefs.edit().putString(KEY_READER_FONT_SCALE, value).apply()
+        }
+
+    var readerLineSpacingName: String
+        get() = prefs.getString(KEY_READER_LINE_SPACING, ReaderLineSpacing.NORMAL.name) ?: ReaderLineSpacing.NORMAL.name
+        set(value) {
+            prefs.edit().putString(KEY_READER_LINE_SPACING, value).apply()
+        }
+
     var failedAttempts: Int
         get() = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
         set(value) {
@@ -173,6 +187,8 @@ class SecurePreferences(context: Context) {
         private const val KEY_COMMUNITY_SORT_ORDER = "community_sort_order"
         private const val KEY_THEME_PRESET_ID = "theme_preset_id"
         private const val KEY_FEED_DENSITY = "feed_density"
+        private const val KEY_READER_FONT_SCALE = "reader_font_scale"
+        private const val KEY_READER_LINE_SPACING = "reader_line_spacing"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_RECENT_SEARCHES = "recent_searches"
         private const val MAX_RECENT_SEARCHES = 8

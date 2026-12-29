@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Link
@@ -140,6 +141,7 @@ private fun MediaMasonryTile(
                     1f
                 }
                 PostType.IMAGE -> 0.9f
+                PostType.AUDIO -> 1.35f
                 PostType.LINK -> 1.15f
                 PostType.TEXT -> 1.0f
             },
@@ -226,6 +228,40 @@ private fun MediaMasonryTile(
                         showGifBadge = true,
                         modifier = Modifier.fillMaxSize(),
                     )
+                }
+
+                PostType.AUDIO -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = if (selectionMode) 36.dp else 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AudioFile,
+                            contentDescription = null,
+                            tint = VaultPrimary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        if (post.title.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = post.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = VaultTextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (post.videoDurationMs > 0L) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = FormatUtils.formatDuration(post.videoDurationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VaultTextSecondary,
+                            )
+                        }
+                    }
                 }
 
                 PostType.LINK -> {

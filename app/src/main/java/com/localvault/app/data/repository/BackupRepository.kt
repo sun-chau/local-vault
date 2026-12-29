@@ -13,6 +13,7 @@ import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.security.BackupCrypto
 import com.localvault.app.data.storage.MediaStorageManager
 import com.localvault.app.data.storage.UrlMetadataParser
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,10 @@ class BackupRepository(
     private val closeDatabase: () -> Unit,
     private val reloadDatabase: () -> Unit,
 ) {
-    suspend fun exportVaultToZip(destinationUri: Uri): BackupSummary = withContext(Dispatchers.IO) {
+    suspend fun exportVaultToZip(
+        destinationUri: Uri,
+        password: String? = null,
+    ): BackupSummary = withContext(Dispatchers.IO) {
         mediaStorage.ensureDirectories()
         val db = getDatabase()
         checkpointDatabase(db)
@@ -63,6 +67,7 @@ class BackupRepository(
 
         val videoFiles = listDirFiles(mediaStorage.videosDir)
         val imageFiles = listDirFiles(mediaStorage.imagesDir)
+        val audioFiles = listDirFiles(mediaStorage.audioDir)
         val thumbFiles = listDirFiles(mediaStorage.thumbsDir)
         val avatarFiles = listDirFiles(mediaStorage.avatarsDir)
         val bannerFiles = listDirFiles(mediaStorage.bannersDir)
@@ -70,52 +75,125 @@ class BackupRepository(
         val manifestJson = JSONObject().apply {
             put("app", "LocalVault")
             put("scope", "full")
-            put("schemaVersion", 10)
+            put("schemaVersion", 11)
+            put("encrypted", !password.isNullOrBlank())
             put("createdAt", System.currentTimeMillis())
             put("videoCount", videoFiles.size)
             put("imageCount", imageFiles.size)
+            put("audioCount", audioFiles.size)
             put("thumbCount", thumbFiles.size)
             put("avatarCount", avatarFiles.size)
             put("bannerCount", bannerFiles.size)
         }.toString()
 
-        var totalBytes = 0L
+        val writePlainArchive: (ZipOutputStream) -> Long = { zip ->
+            var bytes = 0L
+            bytes += writeStringToZip(zip, manifestJson, MANIFEST_ENTRY)
+            bytes += writeFileToZip(zip, dbFile, DB_ENTRY)
+
+            videoFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.VIDEOS_DIR_NAME}/${file.name}")
+            }
+            imageFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.IMAGES_DIR_NAME}/${file.name}")
+            }
+            audioFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.AUDIO_DIR_NAME}/${file.name}")
+            }
+            thumbFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.THUMBS_DIR_NAME}/${file.name}")
+            }
+            avatarFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.AVATARS_DIR_NAME}/${file.name}")
+            }
+            bannerFiles.forEach { file ->
+                bytes += writeFileToZip(zip, file, "${MediaStorageManager.BANNERS_DIR_NAME}/${file.name}")
+            }
+            zip.finish()
+            bytes
+        }
+
+        val totalBytes = writePossiblyEncryptedZip(destinationUri, password, writePlainArchive)
+
+        BackupSummary(
+            mediaFileCount = videoFiles.size + imageFiles.size + audioFiles.size + thumbFiles.size + avatarFiles.size + bannerFiles.size,
+            totalBytes = totalBytes,
+        )
+    }
+
+    /** Checks whether a backup .zip contains the encrypted.flag marker. */
+    suspend fun isBackupEncrypted(sourceUri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val inStream = context.contentResolver.openInputStream(sourceUri) ?: return@withContext false
+        runCatching {
+            ZipInputStream(BufferedInputStream(inStream)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val name = entry.name.replace('\\', '/').trimStart('/')
+                    if (name == BackupCrypto.ENCRYPTED_FLAG_ENTRY) return@use true
+                    zip.closeEntry()
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun writePossiblyEncryptedZip(
+        destinationUri: Uri,
+        password: String?,
+        writePlainArchive: (ZipOutputStream) -> Long,
+    ): Long {
         val outStream = context.contentResolver.openOutputStream(destinationUri)
             ?: throw IOException("Unable to open destination backup file.")
 
-        ZipOutputStream(BufferedOutputStream(outStream)).use { zip ->
-            totalBytes += writeStringToZip(zip, manifestJson, MANIFEST_ENTRY)
-            totalBytes += writeFileToZip(zip, dbFile, DB_ENTRY)
-
-            videoFiles.forEach { file ->
-                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.VIDEOS_DIR_NAME}/${file.name}")
+        if (password.isNullOrBlank()) {
+            return ZipOutputStream(BufferedOutputStream(outStream)).use { zip ->
+                writePlainArchive(zip)
             }
-            imageFiles.forEach { file ->
-                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.IMAGES_DIR_NAME}/${file.name}")
-            }
-            thumbFiles.forEach { file ->
-                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.THUMBS_DIR_NAME}/${file.name}")
-            }
-            avatarFiles.forEach { file ->
-                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.AVATARS_DIR_NAME}/${file.name}")
-            }
-            bannerFiles.forEach { file ->
-                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.BANNERS_DIR_NAME}/${file.name}")
-            }
-            zip.finish()
         }
 
-        BackupSummary(
-            mediaFileCount = videoFiles.size + imageFiles.size + thumbFiles.size + avatarFiles.size + bannerFiles.size,
-            totalBytes = totalBytes,
-        )
+        // Write inner plain .zip to a temp file, stream-encrypt it with AES-256-GCM into outer .zip
+        val tempPlainZip = File(mediaStorage.tempBackupDir, "plain_${System.currentTimeMillis()}.zip")
+        try {
+            tempPlainZip.parentFile?.mkdirs()
+            FileOutputStream(tempPlainZip).use { fos ->
+                ZipOutputStream(BufferedOutputStream(fos)).use { zip ->
+                    writePlainArchive(zip)
+                }
+            }
+            var totalBytes = 0L
+            ZipOutputStream(BufferedOutputStream(outStream)).use { outerZip ->
+                totalBytes += writeStringToZip(outerZip, "AES-256-GCM", BackupCrypto.ENCRYPTED_FLAG_ENTRY)
+                val encEntry = ZipEntry(BackupCrypto.ENCRYPTED_PAYLOAD_ENTRY)
+                outerZip.putNextEntry(encEntry)
+                FileInputStream(tempPlainZip).use { plainIn ->
+                    // Do not close outerZip inside encryptStream
+                    val noCloseOut = object : java.io.FilterOutputStream(outerZip) {
+                        override fun close() {
+                            out.flush()
+                        }
+                    }
+                    BackupCrypto.encryptStream(plainIn, noCloseOut, password)
+                }
+                outerZip.closeEntry()
+                totalBytes += encEntry.size.coerceAtLeast(0L)
+                outerZip.finish()
+            }
+            return maxOf(totalBytes, tempPlainZip.length())
+        } finally {
+            runCatching { tempPlainZip.delete() }
+            cleanupEmptyTempBackupDir()
+        }
     }
 
     /**
      * Exports a single community (its flairs, non-draft/non-trashed posts, post_media, notes,
      * and ONLY referenced media files) into a portable .zip compatible with Merge/Replace import.
      */
-    suspend fun exportCommunityToZip(communityId: Long, destinationUri: Uri): BackupSummary =
+    suspend fun exportCommunityToZip(
+        communityId: Long,
+        destinationUri: Uri,
+        password: String? = null,
+    ): BackupSummary =
         withContext(Dispatchers.IO) {
             mediaStorage.ensureDirectories()
             val db = getDatabase()
@@ -168,22 +246,22 @@ class BackupRepository(
                     put("app", "LocalVault")
                     put("scope", "community")
                     put("communityName", community.name)
-                    put("schemaVersion", 10)
+                    put("schemaVersion", 11)
+                    put("encrypted", !password.isNullOrBlank())
                     put("createdAt", System.currentTimeMillis())
                     put("postCount", posts.size)
                     put("mediaCount", existingFiles.size)
                 }.toString()
 
-                val outStream = context.contentResolver.openOutputStream(destinationUri)
-                    ?: throw IOException("Unable to open destination backup file.")
-                var totalBytes = 0L
-                ZipOutputStream(BufferedOutputStream(outStream)).use { zip ->
-                    totalBytes += writeStringToZip(zip, manifestJson, MANIFEST_ENTRY)
-                    totalBytes += writeFileToZip(zip, tempDbFile, DB_ENTRY)
+                val totalBytes = writePossiblyEncryptedZip(destinationUri, password) { zip ->
+                    var bytes = 0L
+                    bytes += writeStringToZip(zip, manifestJson, MANIFEST_ENTRY)
+                    bytes += writeFileToZip(zip, tempDbFile, DB_ENTRY)
                     existingFiles.forEach { (rel, file) ->
-                        totalBytes += writeFileToZip(zip, file, rel.replace('\\', '/'))
+                        bytes += writeFileToZip(zip, file, rel.replace('\\', '/'))
                     }
                     zip.finish()
+                    bytes
                 }
 
                 BackupSummary(
@@ -204,13 +282,16 @@ class BackupRepository(
      * - On duplicate: skips cloning post & media, merges non-duplicate notes, preserves watched/bookmarked/pinned,
      *   and un-deletes the existing post if it was in Trash.
      */
-    suspend fun mergeVaultFromZip(sourceUri: Uri): MergeImportSummary = withContext(Dispatchers.IO) {
+    suspend fun mergeVaultFromZip(
+        sourceUri: Uri,
+        password: String? = null,
+    ): MergeImportSummary = withContext(Dispatchers.IO) {
         val stagingRoot = File(mediaStorage.tempBackupDir, "merge_${System.currentTimeMillis()}")
         val stagedDb = File(stagingRoot, DB_ENTRY)
         var backupDb: SQLiteDatabase? = null
 
         try {
-            extractArchiveToStaging(sourceUri, stagingRoot, stagedDb)
+            extractArchiveToStaging(sourceUri, stagingRoot, stagedDb, password)
             backupDb = SQLiteDatabase.openDatabase(stagedDb.path, null, SQLiteDatabase.OPEN_READONLY)
 
             val localDb = getDatabase()
@@ -409,7 +490,7 @@ class BackupRepository(
 
                     val incomingLinks = backupLinksByPost[oldPostId].orEmpty()
                     val duplicateMatch: PostEntity? = when (postType) {
-                        PostType.VIDEO, PostType.IMAGE -> contentHash?.let { byHash[it] }
+                        PostType.VIDEO, PostType.IMAGE, PostType.AUDIO -> contentHash?.let { byHash[it] }
                         PostType.LINK -> {
                             normalizedUrl?.let { byUrl[it] }
                                 ?: incomingLinks.firstNotNullOfOrNull { link ->
@@ -549,17 +630,21 @@ class BackupRepository(
         }
     }
 
-    suspend fun restoreVaultFromZip(sourceUri: Uri): BackupSummary = withContext(Dispatchers.IO) {
+    suspend fun restoreVaultFromZip(
+        sourceUri: Uri,
+        password: String? = null,
+    ): BackupSummary = withContext(Dispatchers.IO) {
         val stagingRoot = File(mediaStorage.tempBackupDir, "restore_${System.currentTimeMillis()}")
         val stagedVideos = File(stagingRoot, MediaStorageManager.VIDEOS_DIR_NAME)
         val stagedImages = File(stagingRoot, MediaStorageManager.IMAGES_DIR_NAME)
+        val stagedAudio = File(stagingRoot, MediaStorageManager.AUDIO_DIR_NAME)
         val stagedThumbs = File(stagingRoot, MediaStorageManager.THUMBS_DIR_NAME)
         val stagedAvatars = File(stagingRoot, MediaStorageManager.AVATARS_DIR_NAME)
         val stagedBanners = File(stagingRoot, MediaStorageManager.BANNERS_DIR_NAME)
         val stagedDb = File(stagingRoot, DB_ENTRY)
 
         try {
-            val (mediaCount, totalBytes) = extractArchiveToStaging(sourceUri, stagingRoot, stagedDb)
+            val (mediaCount, totalBytes) = extractArchiveToStaging(sourceUri, stagingRoot, stagedDb, password)
 
             closeDatabase()
 
@@ -572,6 +657,7 @@ class BackupRepository(
             stagedDb.copyTo(dbFile, overwrite = true)
             replaceDirectoryContents(stagedVideos, mediaStorage.videosDir)
             replaceDirectoryContents(stagedImages, mediaStorage.imagesDir)
+            replaceDirectoryContents(stagedAudio, mediaStorage.audioDir)
             replaceDirectoryContents(stagedThumbs, mediaStorage.thumbsDir)
             replaceDirectoryContents(stagedAvatars, mediaStorage.avatarsDir)
             replaceDirectoryContents(stagedBanners, mediaStorage.bannersDir)
@@ -656,6 +742,7 @@ class BackupRepository(
         val destDir = when (targetDirName) {
             MediaStorageManager.VIDEOS_DIR_NAME -> mediaStorage.videosDir
             MediaStorageManager.IMAGES_DIR_NAME -> mediaStorage.imagesDir
+            MediaStorageManager.AUDIO_DIR_NAME -> mediaStorage.audioDir
             MediaStorageManager.THUMBS_DIR_NAME -> mediaStorage.thumbsDir
             MediaStorageManager.AVATARS_DIR_NAME -> mediaStorage.avatarsDir
             MediaStorageManager.BANNERS_DIR_NAME -> mediaStorage.bannersDir
@@ -888,19 +975,80 @@ class BackupRepository(
         sourceUri: Uri,
         stagingRoot: File,
         stagedDb: File,
+        password: String? = null,
     ): Pair<Int, Long> {
         if (stagingRoot.exists()) stagingRoot.deleteRecursively()
         listOf(
             MediaStorageManager.VIDEOS_DIR_NAME,
             MediaStorageManager.IMAGES_DIR_NAME,
+            MediaStorageManager.AUDIO_DIR_NAME,
             MediaStorageManager.THUMBS_DIR_NAME,
             MediaStorageManager.AVATARS_DIR_NAME,
             MediaStorageManager.BANNERS_DIR_NAME,
         ).forEach { File(stagingRoot, it).mkdirs() }
 
+        // Detect whether outer archive is AES-256 encrypted
+        var isEncrypted = false
+        val probeStream = context.contentResolver.openInputStream(sourceUri)
+            ?: throw IOException("Unable to open selected backup archive.")
+        ZipInputStream(BufferedInputStream(probeStream)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.replace('\\', '/').trimStart('/')
+                if (name == BackupCrypto.ENCRYPTED_FLAG_ENTRY) {
+                    isEncrypted = true
+                    break
+                }
+                zip.closeEntry()
+            }
+        }
+
+        if (isEncrypted) {
+            if (password.isNullOrBlank()) {
+                throw SecurityException("Password required for encrypted backup.")
+            }
+            val tempDecryptedZip = File(stagingRoot, "_decrypted_inner.zip")
+            try {
+                val encIn = context.contentResolver.openInputStream(sourceUri)
+                    ?: throw IOException("Unable to open encrypted backup archive.")
+                var foundPayload = false
+                ZipInputStream(BufferedInputStream(encIn)).use { outerZip ->
+                    while (true) {
+                        val entry = outerZip.nextEntry ?: break
+                        val name = entry.name.replace('\\', '/').trimStart('/')
+                        if (name == BackupCrypto.ENCRYPTED_PAYLOAD_ENTRY) {
+                            foundPayload = true
+                            FileOutputStream(tempDecryptedZip).use { plainOut ->
+                                BackupCrypto.decryptStream(outerZip, plainOut, password)
+                            }
+                            break
+                        }
+                        outerZip.closeEntry()
+                    }
+                }
+                if (!foundPayload || !tempDecryptedZip.exists()) {
+                    throw IOException("Invalid encrypted backup: missing payload.")
+                }
+                return FileInputStream(tempDecryptedZip).use { plainIn ->
+                    extractPlainZipStream(plainIn, stagingRoot, stagedDb)
+                }
+            } catch (e: javax.crypto.AEADBadTagException) {
+                throw SecurityException("Incorrect backup password or corrupted archive.")
+            } finally {
+                runCatching { tempDecryptedZip.delete() }
+            }
+        }
+
         val inStream = context.contentResolver.openInputStream(sourceUri)
             ?: throw IOException("Unable to open selected backup archive.")
+        return inStream.use { extractPlainZipStream(it, stagingRoot, stagedDb) }
+    }
 
+    private fun extractPlainZipStream(
+        inStream: java.io.InputStream,
+        stagingRoot: File,
+        stagedDb: File,
+    ): Pair<Int, Long> {
         val stagingCanonical = stagingRoot.canonicalPath + File.separator
         var mediaCount = 0
         var totalBytes = 0L
@@ -939,6 +1087,7 @@ class BackupRepository(
                     normalizedName == DB_ENTRY -> hasDbEntry = true
                     normalizedName.startsWith("${MediaStorageManager.VIDEOS_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.IMAGES_DIR_NAME}/") ||
+                        normalizedName.startsWith("${MediaStorageManager.AUDIO_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.THUMBS_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.BANNERS_DIR_NAME}/") -> mediaCount++
@@ -1045,6 +1194,7 @@ class BackupRepository(
             name == DB_ENTRY ||
             (name.startsWith("${MediaStorageManager.VIDEOS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.IMAGES_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
+            (name.startsWith("${MediaStorageManager.AUDIO_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.THUMBS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.BANNERS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/'))

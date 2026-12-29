@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Drafts
@@ -181,6 +182,12 @@ class CreatePostViewModel(
 
     private val _selectedVideoName = MutableStateFlow<String?>(null)
     val selectedVideoName: StateFlow<String?> = _selectedVideoName.asStateFlow()
+
+    private val _selectedAudioUri = MutableStateFlow<Uri?>(null)
+    val selectedAudioUri: StateFlow<Uri?> = _selectedAudioUri.asStateFlow()
+
+    private val _selectedAudioName = MutableStateFlow<String?>(null)
+    val selectedAudioName: StateFlow<String?> = _selectedAudioName.asStateFlow()
 
     private val _selectedImageUris = MutableStateFlow<List<Pair<Uri, String>>>(emptyList())
     val selectedImageUris: StateFlow<List<Pair<Uri, String>>> = _selectedImageUris.asStateFlow()
@@ -386,6 +393,21 @@ class CreatePostViewModel(
         }
     }
 
+    fun setSelectedAudio(uri: Uri?) {
+        _selectedAudioUri.value = uri
+        _errorMessage.value = null
+        if (uri != null) {
+            val name = mediaStorage.queryDisplayName(uri)
+            _selectedAudioName.value = name ?: "Selected audio"
+            if (_title.value.isBlank() && !name.isNullOrBlank()) {
+                val clean = FormatUtils.sanitizeMediaTitle(name)
+                if (clean.isNotBlank()) _title.value = clean
+            }
+        } else {
+            _selectedAudioName.value = null
+        }
+    }
+
     fun addSelectedImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         _errorMessage.value = null
@@ -467,6 +489,7 @@ class CreatePostViewModel(
                             _linkItems.value.map { it.url }.filter { it.isNotBlank() },
                         )
                         PostType.VIDEO -> _selectedVideoUri.value?.let { repository.findDuplicateByUriHash(it) }
+                        PostType.AUDIO -> _selectedAudioUri.value?.let { repository.findDuplicateByUriHash(it) }
                         PostType.IMAGE -> {
                             val uris = _selectedImageUris.value.map { it.first }
                             if (uris.isNotEmpty()) repository.findDuplicateByUriHashes(uris) else null
@@ -548,6 +571,26 @@ class CreatePostViewModel(
                             onSaved(msg)
                         }
 
+                        PostType.AUDIO -> {
+                            val uri = _selectedAudioUri.value
+                                ?: throw IllegalArgumentException("Please select an audio file (.mp3, .m4a, .wav, .ogg, .aac).")
+                            val outcome = repository.createAudioPostFromUri(
+                                communityId = communityId,
+                                flairId = _selectedFlairId.value,
+                                title = cleanTitle,
+                                bodyText = bodyText,
+                                sourceUri = uri,
+                                deleteOriginalAfterSave = _deleteOriginal.value,
+                            )
+                            val msg = when (outcome.originalDeleteResult) {
+                                OriginalDeleteResult.Deleted -> "Audio saved & original deleted."
+                                OriginalDeleteResult.PermissionDenied -> "Audio saved, but source app denied deleting the original."
+                                OriginalDeleteResult.Unsupported -> "Audio saved, but original file could not be deleted."
+                                null -> "Audio saved to vault."
+                            }
+                            onSaved(msg)
+                        }
+
                         PostType.LINK -> {
                             repository.createMultiLinkPost(
                                 communityId = communityId,
@@ -602,6 +645,8 @@ fun CreatePostScreen(
     val linkItems by viewModel.linkItems.collectAsState()
     val videoUri by viewModel.selectedVideoUri.collectAsState()
     val videoName by viewModel.selectedVideoName.collectAsState()
+    val audioUri by viewModel.selectedAudioUri.collectAsState()
+    val audioName by viewModel.selectedAudioName.collectAsState()
     val selectedImages by viewModel.selectedImageUris.collectAsState()
     val deleteOriginal by viewModel.deleteOriginal.collectAsState()
     val isSaving by viewModel.isSaving.collectAsState()
@@ -634,6 +679,14 @@ fun CreatePostScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.setSelectedVideo(uri)
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setSelectedAudio(uri)
         }
     }
 
@@ -769,6 +822,7 @@ fun CreatePostScreen(
                                         ?: when (draft.postType) {
                                             PostType.VIDEO -> "Video Draft"
                                             PostType.IMAGE -> "Photo Draft"
+                                            PostType.AUDIO -> "Audio Draft"
                                             PostType.LINK -> "Link Draft"
                                             PostType.TEXT -> "Untitled Draft"
                                         }
@@ -815,6 +869,7 @@ fun CreatePostScreen(
                                 when (type) {
                                     PostType.VIDEO -> "Video"
                                     PostType.IMAGE -> "Image"
+                                    PostType.AUDIO -> "Audio"
                                     PostType.LINK -> "Link"
                                     PostType.TEXT -> "Text"
                                 },
@@ -882,7 +937,7 @@ fun CreatePostScreen(
             }
 
             // Title input
-            val isMediaPost = postType == PostType.VIDEO || postType == PostType.IMAGE
+            val isMediaPost = postType == PostType.VIDEO || postType == PostType.IMAGE || postType == PostType.AUDIO
             OutlinedTextField(
                 value = title,
                 onValueChange = viewModel::setTitle,
@@ -893,6 +948,69 @@ fun CreatePostScreen(
 
             // Type-specific fields
             when (postType) {
+                PostType.AUDIO -> {
+                    if (!viewModel.isEditMode) {
+                        Surface(
+                            color = VaultSurface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, VaultBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        audioPickerLauncher.launch(
+                                            arrayOf("audio/*", "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/aac"),
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = if (audioUri != null) Icons.Rounded.CheckCircle else Icons.Rounded.AudioFile,
+                                        contentDescription = null,
+                                        tint = if (audioUri != null) VaultGreen else VaultPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (audioUri != null) "Change Audio File" else "Pick Audio (.mp3, .m4a, .wav, .ogg, .aac)")
+                                }
+                                if (audioName != null) {
+                                    Text(
+                                        text = "Selected: $audioName",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = VaultTextSecondary,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { viewModel.setDeleteOriginal(!deleteOriginal) },
+                                    ) {
+                                        Checkbox(
+                                            checked = deleteOriginal,
+                                            onCheckedChange = viewModel::setDeleteOriginal,
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Delete original file after saving",
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                            Text(
+                                                text = "Only runs after secure copy succeeds.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VaultTextMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 PostType.VIDEO -> {
                     if (!viewModel.isEditMode) {
                         Surface(

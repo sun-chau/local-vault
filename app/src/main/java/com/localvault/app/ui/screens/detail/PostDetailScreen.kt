@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -104,14 +105,19 @@ import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.ReaderFontScale
+import com.localvault.app.data.local.db.ReaderLineSpacing
+import com.localvault.app.data.local.db.SavedCollectionEntity
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.UrlMetadataParser
 import com.localvault.app.ui.components.BulkMoveCommunityDialog
+import com.localvault.app.ui.components.CollectionPickerDialog
 import com.localvault.app.ui.components.CommunityPill
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.InlineAudioPlayerCard
 import com.localvault.app.ui.components.InlineVideoPlayerBox
 import com.localvault.app.ui.components.LocalThumbnailCache
 import com.localvault.app.ui.components.MarkdownOutlinedTextField
@@ -158,6 +164,45 @@ class PostDetailViewModel(
 
     val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val collections: StateFlow<List<SavedCollectionEntity>> = repository.observeSavedCollections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val assignedCollectionIds: StateFlow<List<Long>> = repository.observeCollectionIdsForPost(postId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun createCollection(name: String, onCreated: (Long?) -> Unit) {
+        viewModelScope.launch { onCreated(runCatching { repository.createSavedCollection(name) }.getOrNull()) }
+    }
+
+    fun setPostCollections(ids: Set<Long>) {
+        viewModelScope.launch { repository.setPostCollections(postId, ids) }
+    }
+
+    private val _readerFontScale = kotlinx.coroutines.flow.MutableStateFlow(repository.getReaderFontScale())
+    val readerFontScale: StateFlow<ReaderFontScale> = _readerFontScale
+
+    private val _readerLineSpacing = kotlinx.coroutines.flow.MutableStateFlow(repository.getReaderLineSpacing())
+    val readerLineSpacing: StateFlow<ReaderLineSpacing> = _readerLineSpacing
+
+    private val _relatedPosts = kotlinx.coroutines.flow.MutableStateFlow<List<PostCardItem>>(emptyList())
+    val relatedPosts: StateFlow<List<PostCardItem>> = _relatedPosts
+
+    fun setReaderFontScale(scale: ReaderFontScale) {
+        _readerFontScale.value = scale
+        repository.setReaderFontScale(scale)
+    }
+
+    fun setReaderLineSpacing(spacing: ReaderLineSpacing) {
+        _readerLineSpacing.value = spacing
+        repository.setReaderLineSpacing(spacing)
+    }
+
+    fun refreshRelatedPosts() {
+        viewModelScope.launch {
+            _relatedPosts.value = repository.getRelatedPosts(postId, limit = 2)
+        }
+    }
 
     fun toggleWatched() {
         val current = post.value ?: return
@@ -222,6 +267,7 @@ fun PostDetailScreen(
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
     onOpenCommunity: (Long) -> Unit = {},
+    onOpenRelatedPost: (Long) -> Unit = {},
     onTrimVideo: ((Long) -> Unit)? = null,
     mediaExporter: VaultMediaExporter,
     onOpenFullscreen: (postId: Long, positionMs: Long, speed: Float, muted: Boolean) -> Unit,
@@ -235,6 +281,16 @@ fun PostDetailScreen(
     val links by viewModel.links.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val communities by viewModel.communities.collectAsState()
+    val collections by viewModel.collections.collectAsState()
+    val assignedCollectionIds by viewModel.assignedCollectionIds.collectAsState()
+    val readerFontScale by viewModel.readerFontScale.collectAsState()
+    val readerLineSpacing by viewModel.readerLineSpacing.collectAsState()
+    val relatedPosts by viewModel.relatedPosts.collectAsState()
+    var showReaderMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(post?.id, notes.size) {
+        viewModel.refreshRelatedPosts()
+    }
 
     val effectiveMedia = remember(post, mediaItems) {
         val current = post
@@ -259,6 +315,7 @@ fun PostDetailScreen(
     var videoMenuExpanded by remember { mutableStateOf(false) }
     var postMenuExpanded by remember { mutableStateOf(false) }
     var showMoveCommunityDialog by remember { mutableStateOf(false) }
+    var showCollectionDialog by remember { mutableStateOf(false) }
     var showMediaInfo by remember { mutableStateOf(false) }
 
     val videoController = sharedVideoController
@@ -300,6 +357,61 @@ fun PostDetailScreen(
                 },
                 actions = {
                     post?.let { current ->
+                        if (current.postType == PostType.TEXT || !current.bodyText.isNullOrBlank() || notes.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { showReaderMenu = true }) {
+                                    Text(
+                                        text = "Aa",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            color = VaultTextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showReaderMenu,
+                                    onDismissRequest = { showReaderMenu = false },
+                                ) {
+                                    Text(
+                                        text = "Font Size",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VaultTextMuted,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                    ReaderFontScale.entries.forEach { scale ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = scale.label,
+                                                    color = if (readerFontScale == scale) VaultPrimary else VaultTextPrimary,
+                                                    fontWeight = if (readerFontScale == scale) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            onClick = { viewModel.setReaderFontScale(scale) },
+                                        )
+                                    }
+                                    HorizontalDivider(color = VaultBorder)
+                                    Text(
+                                        text = "Line Spacing",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VaultTextMuted,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                    ReaderLineSpacing.entries.forEach { spacing ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = spacing.label,
+                                                    color = if (readerLineSpacing == spacing) VaultPrimary else VaultTextPrimary,
+                                                    fontWeight = if (readerLineSpacing == spacing) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            onClick = { viewModel.setReaderLineSpacing(spacing) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         IconButton(onClick = { showMediaInfo = true }) {
                             Icon(Icons.Rounded.Info, contentDescription = "Media info")
                         }
@@ -398,6 +510,28 @@ fun PostDetailScreen(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Add to Collection") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            postMenuExpanded = false
+                                            showCollectionDialog = true
+                                        },
+                                    )
+                                    if (current.postType == PostType.AUDIO) {
+                                        DropdownMenuItem(
+                                            text = { Text("Save to Device") },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            },
+                                            onClick = {
+                                                postMenuExpanded = false
+                                                mediaExporter.saveSinglePost(current)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
                                         text = { Text("Move to Community") },
                                         leadingIcon = {
                                             Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -456,6 +590,28 @@ fun PostDetailScreen(
                                     expanded = postMenuExpanded,
                                     onDismissRequest = { postMenuExpanded = false },
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Add to Collection") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            postMenuExpanded = false
+                                            showCollectionDialog = true
+                                        },
+                                    )
+                                    if (current.postType == PostType.AUDIO) {
+                                        DropdownMenuItem(
+                                            text = { Text("Save to Device") },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            },
+                                            onClick = {
+                                                postMenuExpanded = false
+                                                mediaExporter.saveSinglePost(current)
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Move to Community") },
                                         leadingIcon = {
@@ -555,7 +711,7 @@ fun PostDetailScreen(
                             }
                         }
 
-                        if (currentPost.postType == PostType.VIDEO && replyingToNote == null) {
+                        if ((currentPost.postType == PostType.VIDEO || currentPost.postType == PostType.AUDIO) && replyingToNote == null) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -681,8 +837,12 @@ fun PostDetailScreen(
             return@Scaffold
         }
 
-        val videoFile = remember(currentPost.localVideoPath) {
-            if (currentPost.postType == PostType.VIDEO) viewModel.resolveMediaFile(currentPost.localVideoPath) else null
+        val videoFile = remember(currentPost.localVideoPath, currentPost.postType) {
+            if (currentPost.postType == PostType.VIDEO || currentPost.postType == PostType.AUDIO) {
+                viewModel.resolveMediaFile(currentPost.localVideoPath)
+            } else {
+                null
+            }
         }
         val imageFile = remember(currentPost.localImagePath) {
             if (currentPost.postType == PostType.IMAGE) viewModel.resolveMediaFile(currentPost.localImagePath) else null
@@ -757,6 +917,26 @@ fun PostDetailScreen(
                             onOpenFullscreen = { pos, speed, muted ->
                                 onOpenFullscreen(currentPost.id, pos, speed, muted)
                             },
+                        )
+                        if (!currentPost.bodyText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            MarkdownText(
+                                text = currentPost.bodyText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = VaultTextSecondary,
+                            )
+                        }
+                    }
+
+                    PostType.AUDIO -> {
+                        InlineAudioPlayerCard(
+                            postId = currentPost.id,
+                            audioFile = videoFile,
+                            durationMs = currentPost.videoDurationMs,
+                            resumePositionMs = currentPost.lastPlaybackPositionMs,
+                            mimeType = currentPost.mimeType,
+                            controller = videoController,
+                            playbackState = playbackState,
                         )
                         if (!currentPost.bodyText.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(10.dp))
@@ -897,6 +1077,11 @@ fun PostDetailScreen(
 
                     PostType.TEXT -> {
                         if (!currentPost.bodyText.isNullOrBlank()) {
+                            val baseBody = MaterialTheme.typography.bodyLarge
+                            val readerStyle = baseBody.copy(
+                                fontSize = baseBody.fontSize * readerFontScale.multiplier,
+                                lineHeight = baseBody.fontSize * readerFontScale.multiplier * readerLineSpacing.multiplier,
+                            )
                             Surface(
                                 color = VaultSurface,
                                 shape = RoundedCornerShape(12.dp),
@@ -905,7 +1090,7 @@ fun PostDetailScreen(
                             ) {
                                 MarkdownText(
                                     text = currentPost.bodyText,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = readerStyle,
                                     color = VaultTextPrimary,
                                     modifier = Modifier.padding(14.dp),
                                 )
@@ -981,7 +1166,9 @@ fun PostDetailScreen(
                         NoteItemCard(
                             note = note,
                             isReply = false,
-                            isVideoPost = currentPost.postType == PostType.VIDEO,
+                            isVideoPost = currentPost.postType == PostType.VIDEO || currentPost.postType == PostType.AUDIO,
+                            fontScale = readerFontScale,
+                            lineSpacing = readerLineSpacing,
                             onTimestampClick = { ts ->
                                 val targetFile = videoFile ?: return@NoteItemCard
                                 if (playbackState.activePostId == currentPost.id && videoController.player != null) {
@@ -1033,6 +1220,8 @@ fun PostDetailScreen(
                                             note = reply,
                                             isReply = true,
                                             isVideoPost = false,
+                                            fontScale = readerFontScale,
+                                            lineSpacing = readerLineSpacing,
                                             onTimestampClick = {},
                                             onReplyClick = null,
                                             onDeleteClick = { viewModel.deleteNote(reply.id) },
@@ -1045,7 +1234,84 @@ fun PostDetailScreen(
                     }
                 }
             }
+
+            if (relatedPosts.isNotEmpty()) {
+                item(key = "related_header") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = VaultBorder)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Related Posts",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = VaultTextSecondary,
+                    )
+                }
+                items(relatedPosts, key = { "rel_${it.id}" }) { rel ->
+                    Surface(
+                        color = VaultSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (playbackState.activePostId != rel.id) videoController.stopAndRelease()
+                                onOpenRelatedPost(rel.id)
+                            },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                CommunityPill(
+                                    name = rel.communityName,
+                                    accentColorHex = rel.communityColorHex,
+                                    avatarFile = viewModel.resolveMediaFile(rel.communityAvatarPath),
+                                )
+                                if (!rel.flairLabel.isNullOrBlank()) {
+                                    FlairChip(label = rel.flairLabel, colorHex = rel.flairColorHex ?: "#5E9EFF")
+                                }
+                            }
+                            val titleText = rel.title.ifBlank {
+                                when (rel.postType) {
+                                    PostType.VIDEO -> "Video Post"
+                                    PostType.AUDIO -> "Audio Post"
+                                    PostType.IMAGE -> "Photo Post"
+                                    PostType.LINK -> rel.domainBadge ?: "Link Post"
+                                    PostType.TEXT -> "Text Post"
+                                }
+                            }
+                            MarkdownTitleText(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showCollectionDialog) {
+        CollectionPickerDialog(
+            collections = collections,
+            initialSelectedIds = assignedCollectionIds.toSet(),
+            onCreateCollection = { name, cb -> viewModel.createCollection(name, cb) },
+            onSave = { selected ->
+                viewModel.setPostCollections(selected)
+                showCollectionDialog = false
+                Toast.makeText(context, "Updated collections.", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showCollectionDialog = false },
+        )
     }
 
     if (showMoveCommunityDialog) {
@@ -1097,6 +1363,8 @@ private fun NoteItemCard(
     note: PostNoteEntity,
     isReply: Boolean,
     isVideoPost: Boolean,
+    fontScale: ReaderFontScale = ReaderFontScale.NORMAL,
+    lineSpacing: ReaderLineSpacing = ReaderLineSpacing.NORMAL,
     onTimestampClick: (Long) -> Unit,
     onReplyClick: (() -> Unit)?,
     onDeleteClick: () -> Unit,
@@ -1183,9 +1451,13 @@ private fun NoteItemCard(
                 }
             }
             Spacer(modifier = Modifier.height(5.dp))
+            val baseNote = MaterialTheme.typography.bodyLarge
             MarkdownText(
                 text = note.content,
-                style = MaterialTheme.typography.bodyLarge,
+                style = baseNote.copy(
+                    fontSize = baseNote.fontSize * fontScale.multiplier,
+                    lineHeight = baseNote.fontSize * fontScale.multiplier * lineSpacing.multiplier,
+                ),
                 color = VaultTextPrimary,
             )
         }

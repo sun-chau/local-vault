@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,6 +59,9 @@ import com.localvault.app.ui.theme.VaultSurfaceVariant
 import com.localvault.app.ui.theme.VaultTextMuted
 import com.localvault.app.ui.theme.VaultTextSecondary
 
+/** Global callback invoked when tapping a clickable #hashtag in Markdown text. */
+val LocalHashtagClickHandler = compositionLocalOf<((String) -> Unit)?> { null }
+
 enum class TableColumnAlign { START, CENTER, END }
 
 sealed class MarkdownBlock {
@@ -85,7 +89,17 @@ object MarkdownFormatter {
 
     private val BARE_URL_REGEX = Regex("""^https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
     private val MD_LINK_REGEX = Regex("""^\[([^\]\n]+)]\((https?://[^)\s]+)\)""", RegexOption.IGNORE_CASE)
+    private val HASHTAG_EXTRACT_REGEX = Regex("""(?<![\w/])#([a-zA-Z][a-zA-Z0-9_]{1,39})""")
+    private val HASHTAG_PREFIX_REGEX = Regex("""^#([a-zA-Z][a-zA-Z0-9_]{1,39})""")
     private val TRAILING_URL_PUNCT = setOf('.', ',', ';', ':', ')', ']', '!', '?')
+
+    /** Extracts unique lowercased hashtags (without leading `#`) from arbitrary text. */
+    fun extractHashtags(rawText: String?): Set<String> {
+        if (rawText.isNullOrBlank()) return emptySet()
+        return HASHTAG_EXTRACT_REGEX.findAll(rawText)
+            .map { it.groupValues[1].lowercase() }
+            .toSet()
+    }
 
     fun parseBlocks(rawText: String): List<MarkdownBlock> {
         val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
@@ -222,6 +236,7 @@ object MarkdownFormatter {
         mutedColor: Color = VaultTextMuted,
         checkedColor: Color = VaultGreen,
         onUrlClick: ((String) -> Unit)? = null,
+        onHashtagClick: ((String) -> Unit)? = null,
     ): AnnotatedString = buildAnnotatedString {
         val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         lines.forEachIndexed { lineIndex, line ->
@@ -237,19 +252,19 @@ object MarkdownFormatter {
             when {
                 h3Match != null -> {
                     pushStyle(SpanStyle(fontSize = 1.08.em, fontWeight = FontWeight.Bold))
-                    appendInlineTokens(h3Match.groupValues[1], linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(h3Match.groupValues[1], linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                     pop()
                 }
 
                 h2Match != null -> {
                     pushStyle(SpanStyle(fontSize = 1.2.em, fontWeight = FontWeight.Bold))
-                    appendInlineTokens(h2Match.groupValues[1], linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(h2Match.groupValues[1], linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                     pop()
                 }
 
                 h1Match != null -> {
                     pushStyle(SpanStyle(fontSize = 1.35.em, fontWeight = FontWeight.Bold))
-                    appendInlineTokens(h1Match.groupValues[1], linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(h1Match.groupValues[1], linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                     pop()
                 }
 
@@ -258,7 +273,7 @@ object MarkdownFormatter {
                     append("┃ ")
                     pop()
                     pushStyle(SpanStyle(color = mutedColor, fontStyle = FontStyle.Italic))
-                    appendInlineTokens(quoteMatch.groupValues[1], linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(quoteMatch.groupValues[1], linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                     pop()
                 }
 
@@ -270,7 +285,7 @@ object MarkdownFormatter {
                     append("☑ ")
                     pop()
                     val start = length
-                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                     addStyle(
                         SpanStyle(
                             color = mutedColor,
@@ -288,7 +303,7 @@ object MarkdownFormatter {
                     pushStyle(SpanStyle(color = mutedColor))
                     append("☐ ")
                     pop()
-                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                 }
 
                 numberedMatch != null -> {
@@ -299,7 +314,7 @@ object MarkdownFormatter {
                     pushStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold))
                     append("$number. ")
                     pop()
-                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                 }
 
                 bulletMatch != null -> {
@@ -309,10 +324,10 @@ object MarkdownFormatter {
                     pushStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Bold))
                     append("• ")
                     pop()
-                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick)
+                    appendInlineTokens(content, linkColor, codeBackground, onUrlClick, true, onHashtagClick)
                 }
 
-                else -> appendInlineTokens(line, linkColor, codeBackground, onUrlClick)
+                else -> appendInlineTokens(line, linkColor, codeBackground, onUrlClick, true, onHashtagClick)
             }
 
             if (lineIndex < lines.lastIndex) {
@@ -346,6 +361,7 @@ object MarkdownFormatter {
         codeBackground: Color,
         onUrlClick: ((String) -> Unit)?,
         allowLinks: Boolean = true,
+        onHashtagClick: ((String) -> Unit)? = null,
     ) {
         var i = 0
         val n = text.length
@@ -456,6 +472,37 @@ object MarkdownFormatter {
                 }
             }
 
+            // 8. Clickable #hashtag token (not preceded by word char or '/')
+            if (allowLinks && text[i] == '#' && (i == 0 || (!text[i - 1].isLetterOrDigit() && text[i - 1] != '_' && text[i - 1] != '/'))) {
+                val tagMatch = HASHTAG_PREFIX_REGEX.find(text.substring(i))
+                if (tagMatch != null) {
+                    val tag = "#${tagMatch.groupValues[1]}"
+                    val tagStyles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = linkColor,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    if (onHashtagClick != null) {
+                        pushLink(
+                            LinkAnnotation.Clickable(
+                                tag = tag,
+                                styles = tagStyles,
+                                linkInteractionListener = { onHashtagClick(tag) },
+                            ),
+                        )
+                        append(tag)
+                        pop()
+                    } else {
+                        pushStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold))
+                        append(tag)
+                        pop()
+                    }
+                    i += tag.length
+                    continue
+                }
+            }
+
             append(text[i])
             i++
         }
@@ -552,6 +599,7 @@ fun MarkdownText(
     onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val onHashtagClick = LocalHashtagClickHandler.current
     val resolvedStyle = if (color != Color.Unspecified) style.copy(color = color) else style
     val openUrl: (String) -> Unit = remember(context) {
         { url ->
@@ -581,8 +629,8 @@ fun MarkdownText(
             blocks.forEach { block ->
                 when (block) {
                     is MarkdownBlock.TextBlock -> {
-                        val annotated = remember(block.raw) {
-                            MarkdownFormatter.toAnnotatedString(block.raw, onUrlClick = openUrl)
+                        val annotated = remember(block.raw, onHashtagClick) {
+                            MarkdownFormatter.toAnnotatedString(block.raw, onUrlClick = openUrl, onHashtagClick = onHashtagClick)
                         }
                         if (annotated.text.isNotEmpty()) {
                             Text(
@@ -604,8 +652,8 @@ fun MarkdownText(
                     }
 
                     is MarkdownBlock.QuoteBlock -> {
-                        val annotated = remember(block.raw) {
-                            MarkdownFormatter.toAnnotatedString(block.raw, onUrlClick = openUrl)
+                        val annotated = remember(block.raw, onHashtagClick) {
+                            MarkdownFormatter.toAnnotatedString(block.raw, onUrlClick = openUrl, onHashtagClick = onHashtagClick)
                         }
                         Row(
                             modifier = Modifier
@@ -645,10 +693,11 @@ fun MarkdownText(
             }
         }
     } else {
-        val annotated = remember(text) {
+        val annotated = remember(text, onHashtagClick) {
             MarkdownFormatter.toAnnotatedString(
                 rawText = text,
                 onUrlClick = openUrl,
+                onHashtagClick = onHashtagClick,
             )
         }
         Text(

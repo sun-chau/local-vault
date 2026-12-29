@@ -3,6 +3,7 @@ package com.localvault.app.data.local.db
 enum class PostType {
     VIDEO,
     IMAGE,
+    AUDIO,
     LINK,
     TEXT,
 }
@@ -39,4 +40,16 @@ enum class TrashAutoEmptyOption(val days: Int, val label: String) {
 enum class FeedDensity(val label: String) {
     CARD("Card"),
     CLASSIC("Classic"),
+}
+
+enum class ReaderFontScale(val label: String, val multiplier: Float) {
+    SMALL("Small", 0.90f),
+    NORMAL("Normal", 1.0f),
+    LARGE("Large", 1.18f),
+}
+
+enum class ReaderLineSpacing(val label: String, val multiplier: Float) {
+    COMPACT("Compact", 1.28f),
+    NORMAL("Normal", 1.45f),
+    RELAXED("Relaxed", 1.65f),
 }

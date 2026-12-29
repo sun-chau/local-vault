@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Image
@@ -129,7 +130,7 @@ class ShareReceiverActivity : ComponentActivity() {
 
         return when (action) {
             Intent.ACTION_SEND -> when {
-                type.startsWith("video/") || type.startsWith("image/") -> {
+                type.startsWith("video/") || type.startsWith("image/") || type.startsWith("audio/") -> {
                     val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                     } else {
@@ -168,8 +169,8 @@ class ShareReceiverActivity : ComponentActivity() {
                 if (uris.isNullOrEmpty()) return null
                 val items = uris.mapNotNull { uri ->
                     val itemMime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: type
-                    if (itemMime.startsWith("video/") || itemMime.startsWith("image/") ||
-                        type.startsWith("video/") || type.startsWith("image/")
+                    if (itemMime.startsWith("video/") || itemMime.startsWith("image/") || itemMime.startsWith("audio/") ||
+                        type.startsWith("video/") || type.startsWith("image/") || type.startsWith("audio/")
                     ) {
                         buildMediaItem(uri, itemMime.ifBlank { type }, appContainer, null)
                     } else {
@@ -190,6 +191,7 @@ class ShareReceiverActivity : ComponentActivity() {
         subject: String?,
     ): SharedMediaItem {
         val isVideo = mimeHint.startsWith("video/")
+        val isAudio = mimeHint.startsWith("audio/")
         val rawName = appContainer.mediaStorageManager.queryDisplayName(uri)
         val cleanName = FormatUtils.sanitizeMediaTitle(rawName)
         val cleanSubject = subject?.trim()?.takeIf { it.isNotBlank() && !FormatUtils.isHashLikeFilename(it) }
@@ -197,6 +199,7 @@ class ShareReceiverActivity : ComponentActivity() {
         return SharedMediaItem(
             uri = uri,
             isVideo = isVideo,
+            isAudio = isAudio,
             suggestedTitle = suggested,
         )
     }
@@ -205,6 +208,7 @@ class ShareReceiverActivity : ComponentActivity() {
 private data class SharedMediaItem(
     val uri: Uri,
     val isVideo: Boolean,
+    val isAudio: Boolean = false,
     val suggestedTitle: String,
 )
 
@@ -260,13 +264,14 @@ private fun QuickSaveOverlay(
     val selectedCommunity: CommunityEntity? = communities.firstOrNull { it.id == selectedCommunityId }
     val batchItems = (payload as? SharedPayload.BatchMedia)?.items
     val isBatch = batchItems != null && batchItems.size > 1
-    val isAllImagesBatch = isBatch && batchItems.all { !it.isVideo }
+    val isAllImagesBatch = isBatch && batchItems.all { !it.isVideo && !it.isAudio }
     val isMedia = batchItems != null
 
     val headerIcon = when {
         batchItems != null -> when {
             batchItems.size > 1 -> Icons.Rounded.Collections
             batchItems.first().isVideo -> Icons.Rounded.VideoFile
+            batchItems.first().isAudio -> Icons.Rounded.AudioFile
             else -> Icons.Rounded.Image
         }
         payload is SharedPayload.TextOrLink && payload.postType == PostType.LINK -> Icons.Rounded.Link
@@ -277,6 +282,7 @@ private fun QuickSaveOverlay(
         batchItems != null -> when {
             batchItems.size > 1 -> "Save ${batchItems.size} Files to Local Vault"
             batchItems.first().isVideo -> "Save Video to Local Vault"
+            batchItems.first().isAudio -> "Save Audio to Local Vault"
             else -> "Save Image to Local Vault"
         }
         payload is SharedPayload.TextOrLink && payload.postType == PostType.LINK -> "Save Link to Local Vault"
@@ -345,9 +351,11 @@ private fun QuickSaveOverlay(
 
                 if (isBatch) {
                     val videoCount = batchItems.count { it.isVideo }
-                    val imageCount = batchItems.size - videoCount
+                    val audioCount = batchItems.count { it.isAudio }
+                    val imageCount = batchItems.size - videoCount - audioCount
                     val summaryParts = buildList {
                         if (videoCount > 0) add("$videoCount video(s)")
+                        if (audioCount > 0) add("$audioCount audio file(s)")
                         if (imageCount > 0) add("$imageCount image(s)/GIF(s)")
                     }
                     Text(
@@ -548,8 +556,8 @@ private fun QuickSaveOverlay(
                                                 prefix.isNotBlank() -> "$prefix (${index + 1})"
                                                 else -> item.suggestedTitle
                                             }
-                                            val outcome = if (item.isVideo) {
-                                                repo.createVideoPostFromUri(
+                                            val outcome = when {
+                                                item.isVideo -> repo.createVideoPostFromUri(
                                                     communityId = communityId,
                                                     flairId = selectedFlairId,
                                                     title = resolvedTitle,
@@ -557,8 +565,15 @@ private fun QuickSaveOverlay(
                                                     sourceUri = item.uri,
                                                     deleteOriginalAfterSave = deleteOriginal,
                                                 )
-                                            } else {
-                                                repo.createImagePostFromUri(
+                                                item.isAudio -> repo.createAudioPostFromUri(
+                                                    communityId = communityId,
+                                                    flairId = selectedFlairId,
+                                                    title = resolvedTitle,
+                                                    bodyText = null,
+                                                    sourceUri = item.uri,
+                                                    deleteOriginalAfterSave = deleteOriginal,
+                                                )
+                                                else -> repo.createImagePostFromUri(
                                                     communityId = communityId,
                                                     flairId = selectedFlairId,
                                                     title = resolvedTitle,

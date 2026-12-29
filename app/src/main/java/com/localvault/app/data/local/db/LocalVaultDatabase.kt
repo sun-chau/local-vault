@@ -16,8 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PostMediaEntity::class,
         PostLinkEntity::class,
         PostNoteEntity::class,
+        SavedCollectionEntity::class,
+        CollectionPostCrossRef::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -28,6 +30,7 @@ abstract class LocalVaultDatabase : RoomDatabase() {
     abstract fun postMediaDao(): PostMediaDao
     abstract fun postLinkDao(): PostLinkDao
     abstract fun postNoteDao(): PostNoteDao
+    abstract fun savedCollectionDao(): SavedCollectionDao
 
     companion object {
         const val DATABASE_NAME = "local_vault.db"
@@ -166,6 +169,34 @@ abstract class LocalVaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_collections` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_saved_collections_name` ON `saved_collections` (`name`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `collection_post_cross_ref` (
+                        `collectionId` INTEGER NOT NULL,
+                        `postId` INTEGER NOT NULL,
+                        PRIMARY KEY(`collectionId`, `postId`),
+                        FOREIGN KEY(`collectionId`) REFERENCES `saved_collections`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`postId`) REFERENCES `posts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_collection_post_cross_ref_collectionId` ON `collection_post_cross_ref` (`collectionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_collection_post_cross_ref_postId` ON `collection_post_cross_ref` (`postId`)")
+            }
+        }
+
         fun build(context: Context): LocalVaultDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -182,6 +213,7 @@ abstract class LocalVaultDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .addCallback(
                     object : Callback() {

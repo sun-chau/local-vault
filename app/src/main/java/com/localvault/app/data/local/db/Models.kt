@@ -99,3 +99,25 @@ data class LinkDraftInput(
     val url: String,
     val caption: String = "",
 )
+
+data class SavedCollectionWithStats(
+    val id: Long,
+    val name: String,
+    val createdAt: Long,
+    val itemCount: Int,
+    val coverThumbPaths: List<String> = emptyList(),
+)
+
+data class VaultInsights(
+    val totalPosts: Int = 0,
+    val videoCount: Int = 0,
+    val imageCount: Int = 0,
+    val audioCount: Int = 0,
+    val linkCount: Int = 0,
+    val textCount: Int = 0,
+    val watchedCount: Int = 0,
+    val topCommunities: List<Pair<String, Int>> = emptyList(),
+) {
+    val completionPercent: Int
+        get() = if (totalPosts <= 0) 0 else ((watchedCount * 100f) / totalPosts).toInt().coerceIn(0, 100)
+}

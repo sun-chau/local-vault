@@ -32,6 +32,17 @@ class AppContainer(context: Context) {
     private val _themePreset = MutableStateFlow(AppThemePreset.fromId(securePreferences.themePresetId))
     val themePreset: StateFlow<AppThemePreset> = _themePreset.asStateFlow()
 
+    private val _pendingHashtagSearch = MutableStateFlow<String?>(null)
+    val pendingHashtagSearch: StateFlow<String?> = _pendingHashtagSearch.asStateFlow()
+
+    fun triggerHashtagSearch(tag: String) {
+        _pendingHashtagSearch.value = tag
+    }
+
+    fun consumePendingHashtagSearch() {
+        _pendingHashtagSearch.value = null
+    }
+
     fun setThemePreset(preset: AppThemePreset) {
         securePreferences.themePresetId = preset.id
         _themePreset.value = preset

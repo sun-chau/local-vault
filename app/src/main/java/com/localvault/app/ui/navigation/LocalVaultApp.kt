@@ -34,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import androidx.navigation.navArgument
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.di.AppContainer
 import com.localvault.app.ui.components.ActivePlaybackRegistry
+import com.localvault.app.ui.components.LocalHashtagClickHandler
 import com.localvault.app.ui.components.rememberMediaExporter
 import com.localvault.app.ui.screens.communities.CommunitiesScreen
 import com.localvault.app.ui.screens.communities.CommunitiesViewModel
@@ -231,6 +233,19 @@ fun LocalVaultApp(appContainer: AppContainer) {
         }
     }
 
+    val onGlobalHashtagClick: (String) -> Unit = { tag ->
+        ActivePlaybackRegistry.stopAll()
+        appContainer.triggerHashtagSearch(tag)
+        val popped = navController.popBackStack(BottomTab.HOME.route, inclusive = false)
+        if (!popped) {
+            navController.navigate(BottomTab.HOME.route) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalHashtagClickHandler provides onGlobalHashtagClick) {
     Scaffold(
         containerColor = VaultBackground,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -261,10 +276,13 @@ fun LocalVaultApp(appContainer: AppContainer) {
                         )
                     },
                 )
+                val pendingTag by appContainer.pendingHashtagSearch.collectAsState()
                 HomeFeedScreen(
                     viewModel = vm,
                     sharedVideoController = appContainer.sharedVideoController,
                     scrollToTopTrigger = homeScrollToTopSignal.intValue,
+                    pendingSearchTag = pendingTag,
+                    onConsumePendingSearchTag = { appContainer.consumePendingHashtagSearch() },
                     onOpenPost = { id -> navController.navigate(Routes.postDetail(id)) },
                     onEditPost = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
                     onTrimVideo = { id -> navController.navigate(Routes.trimVideo(id)) },
@@ -374,6 +392,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
                     onOpenCommunity = { id -> navController.navigate(Routes.communityDetail(id)) },
+                    onOpenRelatedPost = { id -> navController.navigate(Routes.postDetail(id)) },
                     onTrimVideo = { id -> navController.navigate(Routes.trimVideo(id)) },
                     mediaExporter = mediaExporter,
                     onOpenFullscreen = { id, pos, speed, muted ->
@@ -524,6 +543,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 )
             }
         }
+    }
     }
 }
 

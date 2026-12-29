@@ -41,11 +41,22 @@ data class ImportedImageFiles(
     val suggestedTitle: String?,
 )
 
+data class ImportedAudioFiles(
+    val relativeAudioPath: String,
+    val mimeType: String,
+    val contentHash: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val suggestedTitle: String?,
+)
+
 data class StorageUsageStats(
     val videoBytes: Long,
     val videoCount: Int,
     val imageBytes: Long,
     val imageCount: Int,
+    val audioBytes: Long = 0L,
+    val audioCount: Int = 0,
     val thumbBytes: Long,
     val thumbCount: Int,
     val avatarBytes: Long = 0L,
@@ -53,7 +64,7 @@ data class StorageUsageStats(
     val bannerBytes: Long = 0L,
     val bannerCount: Int = 0,
 ) {
-    val totalBytes: Long get() = videoBytes + imageBytes + thumbBytes + avatarBytes + bannerBytes
+    val totalBytes: Long get() = videoBytes + imageBytes + audioBytes + thumbBytes + avatarBytes + bannerBytes
 }
 
 data class OrphanCleanupResult(
@@ -68,6 +79,7 @@ class MediaStorageManager(
     val filesRoot: File get() = context.filesDir
     val videosDir: File get() = File(filesRoot, VIDEOS_DIR_NAME)
     val imagesDir: File get() = File(filesRoot, IMAGES_DIR_NAME)
+    val audioDir: File get() = File(filesRoot, AUDIO_DIR_NAME)
     val thumbsDir: File get() = File(filesRoot, THUMBS_DIR_NAME)
     val avatarsDir: File get() = File(filesRoot, AVATARS_DIR_NAME)
     val bannersDir: File get() = File(filesRoot, BANNERS_DIR_NAME)
@@ -78,7 +90,7 @@ class MediaStorageManager(
     }
 
     fun ensureDirectories() {
-        listOf(videosDir, imagesDir, thumbsDir, avatarsDir, bannersDir).forEach { dir ->
+        listOf(videosDir, imagesDir, audioDir, thumbsDir, avatarsDir, bannersDir).forEach { dir ->
             if (!dir.exists()) {
                 dir.mkdirs()
             }
@@ -154,6 +166,46 @@ class MediaStorageManager(
         } catch (error: Exception) {
             runCatching { if (destImage.exists()) destImage.delete() }
             throw error
+        }
+    }
+
+    suspend fun importAudio(sourceUri: Uri): ImportedAudioFiles = withContext(Dispatchers.IO) {
+        ensureDirectories()
+        val displayName = queryDisplayName(sourceUri)
+        val mimeType = resolveMimeType(sourceUri, displayName, fallback = "audio/mpeg")
+        val extension = resolveExtension(displayName, mimeType, fallback = "mp3")
+        val uuid = UUID.randomUUID().toString()
+        val relativeAudioPath = "$AUDIO_DIR_NAME/$uuid.$extension"
+        val destAudio = File(filesRoot, relativeAudioPath)
+
+        try {
+            val copied = copyUriToFile(sourceUri, destAudio)
+            val durationMs = extractAudioDurationMs(destAudio)
+            ImportedAudioFiles(
+                relativeAudioPath = relativeAudioPath,
+                mimeType = mimeType,
+                contentHash = copied.sha256Hex,
+                durationMs = durationMs,
+                sizeBytes = copied.bytesCopied,
+                suggestedTitle = suggestTitle(displayName),
+            )
+        } catch (error: Exception) {
+            runCatching { if (destAudio.exists()) destAudio.delete() }
+            throw error
+        }
+    }
+
+    private fun extractAudioDurationMs(audioFile: File): Long {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L) ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -286,6 +338,7 @@ class MediaStorageManager(
         ensureDirectories()
         val videoFiles = videosDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val imageFiles = imagesDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
+        val audioFiles = audioDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val thumbFiles = thumbsDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val avatarFiles = avatarsDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val bannerFiles = bannersDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
@@ -294,6 +347,8 @@ class MediaStorageManager(
             videoCount = videoFiles.size,
             imageBytes = imageFiles.sumOf { it.length() },
             imageCount = imageFiles.size,
+            audioBytes = audioFiles.sumOf { it.length() },
+            audioCount = audioFiles.size,
             thumbBytes = thumbFiles.sumOf { it.length() },
             thumbCount = thumbFiles.size,
             avatarBytes = avatarFiles.sumOf { it.length() },
@@ -315,6 +370,7 @@ class MediaStorageManager(
             listOf(
                 VIDEOS_DIR_NAME to videosDir,
                 IMAGES_DIR_NAME to imagesDir,
+                AUDIO_DIR_NAME to audioDir,
                 THUMBS_DIR_NAME to thumbsDir,
                 AVATARS_DIR_NAME to avatarsDir,
                 BANNERS_DIR_NAME to bannersDir,
@@ -561,6 +617,7 @@ class MediaStorageManager(
     companion object {
         const val VIDEOS_DIR_NAME = "vault_videos"
         const val IMAGES_DIR_NAME = "vault_images"
+        const val AUDIO_DIR_NAME = "vault_audio"
         const val THUMBS_DIR_NAME = "vault_thumbs"
         const val AVATARS_DIR_NAME = "vault_avatars"
         const val BANNERS_DIR_NAME = "vault_banners"

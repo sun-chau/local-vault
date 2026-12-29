@@ -568,6 +568,47 @@ fun SwipePostsScreen(
                             }
                         }
 
+                        PostType.AUDIO -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .safeDrawingPadding()
+                                    .padding(horizontal = 24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    color = VaultSurface,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, VaultBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(22.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = post.title.ifBlank { "Audio Clip" },
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = VaultTextPrimary,
+                                        )
+                                        if (post.videoDurationMs > 0L) {
+                                            Text(
+                                                text = FormatUtils.formatDuration(post.videoDurationMs),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = VaultPrimary,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Tap the note button to open the full audio player.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VaultTextSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         PostType.TEXT -> {
                             Box(
                                 modifier = Modifier

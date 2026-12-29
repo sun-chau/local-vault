@@ -79,6 +79,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.StorageBreakdown
 import com.localvault.app.data.local.db.TrashAutoEmptyOption
+import com.localvault.app.data.local.db.VaultInsights
 import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.MergeImportSummary
 import com.localvault.app.data.repository.VaultRepository
@@ -112,11 +113,23 @@ class SettingsViewModel(
     private val backupRepository: BackupRepository,
     val appLockManager: AppLockManager,
 ) : ViewModel() {
-    private val _storageStats = MutableStateFlow(StorageUsageStats(0, 0, 0, 0, 0, 0))
+    private val _storageStats = MutableStateFlow(
+        StorageUsageStats(
+            videoBytes = 0L,
+            videoCount = 0,
+            imageBytes = 0L,
+            imageCount = 0,
+            thumbBytes = 0L,
+            thumbCount = 0,
+        ),
+    )
     val storageStats: StateFlow<StorageUsageStats> = _storageStats.asStateFlow()
 
     private val _storageBreakdown = MutableStateFlow(StorageBreakdown(emptyList(), emptyList()))
     val storageBreakdown: StateFlow<StorageBreakdown> = _storageBreakdown.asStateFlow()
+
+    private val _vaultInsights = MutableStateFlow(VaultInsights())
+    val vaultInsights: StateFlow<VaultInsights> = _vaultInsights.asStateFlow()
 
     val trashedCount: StateFlow<Int> = MutableStateFlow(0).also { flow ->
         viewModelScope.launch {
@@ -151,6 +164,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             _storageStats.value = vaultRepository.getStorageUsage()
             _storageBreakdown.value = vaultRepository.getStorageBreakdown()
+            _vaultInsights.value = vaultRepository.getVaultInsights()
         }
     }
 
@@ -176,14 +190,15 @@ class SettingsViewModel(
         }
     }
 
-    fun exportVault(uri: Uri, onDone: (String) -> Unit) {
+    fun exportVault(uri: Uri, password: String? = null, onDone: (String) -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
-            _busyMessage.value = "Exporting backup archive…"
+            _busyMessage.value = if (!password.isNullOrBlank()) "Encrypting & exporting backup…" else "Exporting backup archive…"
             try {
-                val summary = backupRepository.exportVaultToZip(uri)
+                val summary = backupRepository.exportVaultToZip(uri, password)
+                val encTag = if (!password.isNullOrBlank()) " (AES-256 encrypted)" else ""
                 onDone(
-                    "Exported DB + ${summary.mediaFileCount} media file(s) (${FormatUtils.formatBytes(summary.totalBytes)}).",
+                    "Exported DB + ${summary.mediaFileCount} media file(s)$encTag (${FormatUtils.formatBytes(summary.totalBytes)}).",
                 )
             } catch (error: Exception) {
                 onDone("Export failed: ${error.message ?: "Unknown error"}")
@@ -194,12 +209,18 @@ class SettingsViewModel(
         }
     }
 
-    fun mergeVault(uri: Uri, onDone: (Result<MergeImportSummary>) -> Unit) {
+    fun checkBackupEncrypted(uri: Uri, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            onResult(backupRepository.isBackupEncrypted(uri))
+        }
+    }
+
+    fun mergeVault(uri: Uri, password: String? = null, onDone: (Result<MergeImportSummary>) -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
-            _busyMessage.value = "Merging backup archive…"
+            _busyMessage.value = if (!password.isNullOrBlank()) "Decrypting & merging backup…" else "Merging backup archive…"
             try {
-                val summary = backupRepository.mergeVaultFromZip(uri)
+                val summary = backupRepository.mergeVaultFromZip(uri, password)
                 LocalThumbnailCache.clear()
                 refreshStorage()
                 onDone(Result.success(summary))
@@ -212,12 +233,12 @@ class SettingsViewModel(
         }
     }
 
-    fun restoreVault(uri: Uri, onDone: (String) -> Unit) {
+    fun restoreVault(uri: Uri, password: String? = null, onDone: (String) -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
-            _busyMessage.value = "Validating & restoring backup…"
+            _busyMessage.value = if (!password.isNullOrBlank()) "Decrypting & restoring backup…" else "Validating & restoring backup…"
             try {
-                val summary = backupRepository.restoreVaultFromZip(uri)
+                val summary = backupRepository.restoreVaultFromZip(uri, password)
                 LocalThumbnailCache.clear()
                 refreshStorage()
                 onDone("Restored DB + ${summary.mediaFileCount} media file(s).")
@@ -250,6 +271,7 @@ fun SettingsScreen(
     val canBio = remember { viewModel.appLockManager.canUseBiometric() }
     val storageStats by viewModel.storageStats.collectAsState()
     val storageBreakdown by viewModel.storageBreakdown.collectAsState()
+    val vaultInsights by viewModel.vaultInsights.collectAsState()
     val trashedCount by viewModel.trashedCount.collectAsState()
     val trashAutoEmptyOption by viewModel.trashAutoEmptyOption.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
@@ -263,7 +285,12 @@ fun SettingsScreen(
     var showTimeoutDialog by remember { mutableStateOf(false) }
     var showTrashAutoEmptyDialog by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingImportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedPromptUri by remember { mutableStateOf<Uri?>(null) }
     var pendingReplaceUri by remember { mutableStateOf<Uri?>(null) }
+    var encryptExportBackup by remember { mutableStateOf(false) }
+    var showExportPasswordDialog by remember { mutableStateOf(false) }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
     var mergeResultSummary by remember { mutableStateOf<MergeImportSummary?>(null) }
 
     LaunchedEffect(Unit) {
@@ -273,8 +300,10 @@ fun SettingsScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
+        val pw = pendingExportPassword
+        pendingExportPassword = null
         if (uri != null) {
-            viewModel.exportVault(uri) { msg ->
+            viewModel.exportVault(uri, pw) { msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
@@ -284,7 +313,14 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            pendingImportUri = uri
+            viewModel.checkBackupEncrypted(uri) { isEncrypted ->
+                if (isEncrypted) {
+                    pendingEncryptedPromptUri = uri
+                } else {
+                    pendingImportPassword = null
+                    pendingImportUri = uri
+                }
+            }
         }
     }
 
@@ -335,6 +371,72 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = VaultTextPrimary,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Vault Insights Summary Card
+            item {
+                SettingsSectionCard(title = "Vault Insights") {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${vaultInsights.totalPosts} Total Post${if (vaultInsights.totalPosts == 1) "" else "s"}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            )
+                            Text(
+                                text = "${vaultInsights.completionPercent}% Watched",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    color = VaultPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { vaultInsights.completionPercent / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = VaultPrimary,
+                            trackColor = com.localvault.app.ui.theme.VaultSurfaceVariant,
+                        )
+                        Text(
+                            text = "Videos: ${vaultInsights.videoCount} • Photos: ${vaultInsights.imageCount} • Audio: ${vaultInsights.audioCount} • Links: ${vaultInsights.linkCount} • Text: ${vaultInsights.textCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VaultTextSecondary,
+                        )
+                        if (vaultInsights.topCommunities.isNotEmpty()) {
+                            HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+                            Text(
+                                text = "Top Active Communities",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultTextSecondary,
+                            )
+                            vaultInsights.topCommunities.forEachIndexed { idx, (name, count) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${FormatUtils.formatCommunityName(name)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = "$count post${if (count == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = VaultPrimary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -540,7 +642,7 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 )
                                 Text(
-                                    text = "${storageStats.videoCount} video(s) (${FormatUtils.formatBytes(storageStats.videoBytes)}) • ${storageStats.imageCount} image(s)/GIF(s) (${FormatUtils.formatBytes(storageStats.imageBytes)}) • ${storageStats.thumbCount} thumbnail(s) (${FormatUtils.formatBytes(storageStats.thumbBytes)}) • ${storageStats.avatarCount} avatar(s) (${FormatUtils.formatBytes(storageStats.avatarBytes)})",
+                                    text = "${storageStats.videoCount} video(s) (${FormatUtils.formatBytes(storageStats.videoBytes)}) • ${storageStats.imageCount} image(s)/GIF(s) (${FormatUtils.formatBytes(storageStats.imageBytes)}) • ${storageStats.audioCount} audio (${FormatUtils.formatBytes(storageStats.audioBytes)}) • ${storageStats.thumbCount} thumb(s) (${FormatUtils.formatBytes(storageStats.thumbBytes)}) • ${storageStats.avatarCount} avatar(s) • ${storageStats.bannerCount} banner(s)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = VaultTextSecondary,
                                 )
@@ -699,15 +801,43 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Packages your Room database (WAL checkpointed) plus vault_videos/, vault_images/, vault_thumbs/, and vault_avatars/ into a single local archive. No cloud services are ever used.",
+                                text = "Packages your Room database (WAL checkpointed) plus vault_videos/, vault_images/, vault_audio/, vault_thumbs/, vault_avatars/, and vault_banners/ into a single local archive. No cloud services are ever used.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = VaultTextSecondary,
                             )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { encryptExportBackup = !encryptExportBackup },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Encrypt backup with password",
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text(
+                                        text = "Uses AES-256-GCM + PBKDF2 offline encryption",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VaultTextSecondary,
+                                    )
+                                }
+                                Switch(
+                                    checked = encryptExportBackup,
+                                    onCheckedChange = { encryptExportBackup = it },
+                                )
+                            }
                             Button(
                                 enabled = !isBusy,
                                 onClick = {
-                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                    exportLauncher.launch("local_vault_backup_$stamp.zip")
+                                    if (encryptExportBackup) {
+                                        showExportPasswordDialog = true
+                                    } else {
+                                        pendingExportPassword = null
+                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                        exportLauncher.launch("local_vault_backup_$stamp.zip")
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -919,6 +1049,113 @@ fun SettingsScreen(
         )
     }
 
+    if (showExportPasswordDialog) {
+        var pw by remember { mutableStateOf("") }
+        var confirmPw by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showExportPasswordDialog = false },
+            containerColor = VaultSurface,
+            title = { Text("Encrypt Backup Password", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Choose a strong password to encrypt this .zip with AES-256-GCM. It cannot be recovered if forgotten.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultTextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = {
+                            pw = it
+                            err = null
+                        },
+                        label = { Text("Backup password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirmPw,
+                        onValueChange = {
+                            confirmPw = it
+                            err = null
+                        },
+                        label = { Text("Confirm password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!err.isNullOrBlank()) {
+                        Text(err.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            pw.length < 4 -> err = "Password must be at least 4 characters."
+                            pw != confirmPw -> err = "Passwords do not match."
+                            else -> {
+                                pendingExportPassword = pw
+                                showExportPasswordDialog = false
+                                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                exportLauncher.launch("local_vault_backup_enc_$stamp.zip")
+                            }
+                        }
+                    },
+                ) {
+                    Text("Export Encrypted")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportPasswordDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingEncryptedPromptUri?.let { uri ->
+        var pw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingEncryptedPromptUri = null },
+            containerColor = VaultSurface,
+            title = { Text("Encrypted Backup", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This archive is encrypted with AES-256-GCM. Enter the backup password to unlock it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultTextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = { pw = it },
+                        label = { Text("Backup password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pw.isNotBlank(),
+                    onClick = {
+                        pendingImportPassword = pw
+                        pendingEncryptedPromptUri = null
+                        pendingImportUri = uri
+                    },
+                ) {
+                    Text("Unlock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEncryptedPromptUri = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     pendingImportUri?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingImportUri = null },
@@ -946,8 +1183,9 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        val pw = pendingImportPassword
                         pendingImportUri = null
-                        viewModel.mergeVault(uri) { result ->
+                        viewModel.mergeVault(uri, pw) { result ->
                             result.onSuccess { summary ->
                                 mergeResultSummary = summary
                             }.onFailure { err ->
@@ -984,13 +1222,15 @@ fun SettingsScreen(
     pendingReplaceUri?.let { uri ->
         ConfirmActionDialog(
             title = "Replace entire vault?",
-            message = "WARNING: This will permanently WIPE your current database, videos, images, thumbnails, and avatars and replace them with this archive. Your PIN and lock settings remain unchanged.",
+            message = "WARNING: This will permanently WIPE your current database, videos, images, audio, thumbnails, avatars, and banners and replace them with this archive. Your PIN and lock settings remain unchanged.",
             confirmText = "Wipe & Replace",
             isDestructive = true,
             onDismiss = { pendingReplaceUri = null },
             onConfirm = {
+                val pw = pendingImportPassword
+                pendingImportPassword = null
                 pendingReplaceUri = null
-                viewModel.restoreVault(uri) { msg ->
+                viewModel.restoreVault(uri, pw) { msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
             },

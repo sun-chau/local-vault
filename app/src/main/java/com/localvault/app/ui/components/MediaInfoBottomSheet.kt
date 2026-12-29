@@ -118,7 +118,7 @@ fun MediaInfoBottomSheet(
                 )
                 Column {
                     Text(
-                        text = if (post.postType == PostType.VIDEO || post.postType == PostType.IMAGE) {
+                        text = if (post.postType == PostType.VIDEO || post.postType == PostType.IMAGE || post.postType == PostType.AUDIO) {
                             "Media Info"
                         } else {
                             "Post Info"
@@ -128,6 +128,7 @@ fun MediaInfoBottomSheet(
                     Text(
                         text = when (post.postType) {
                             PostType.VIDEO -> "Offline video metadata"
+                            PostType.AUDIO -> "Offline audio metadata"
                             PostType.IMAGE -> if (mediaItems.size > 1) "Gallery (${mediaItems.size} items)" else "Offline image metadata"
                             PostType.LINK -> "Saved link metadata"
                             PostType.TEXT -> "Saved text post metadata"
@@ -381,6 +382,25 @@ private fun extractMediaSpecs(
                 sha256 = sha256,
                 dateAdded = dateAdded,
                 itemCount = allFiles.size.coerceAtLeast(1),
+            )
+        }
+
+        PostType.AUDIO -> {
+            val file = resolveMediaFile(post.localVideoPath)
+            val sizeBytes = file?.takeIf { it.exists() }?.length() ?: 0L
+            val durationMs = post.videoDurationMs
+            val mime = post.mimeType?.takeIf { it.isNotBlank() }
+                ?: file?.let { guessMimeFromFile(it) }
+                ?: "audio/mpeg"
+            val sha256 = post.contentHash?.takeIf { it.isNotBlank() }
+                ?: file?.takeIf { it.exists() }?.let { computeFileSha256(it) }
+            return MediaSpecsInfo(
+                resolutionLabel = null,
+                fileSizeLabel = if (sizeBytes > 0L) FormatUtils.formatBytes(sizeBytes) else null,
+                durationLabel = if (durationMs > 0L) FormatUtils.formatDuration(durationMs) else null,
+                mimeType = mime,
+                sha256 = sha256,
+                dateAdded = dateAdded,
             )
         }
 

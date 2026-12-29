@@ -1,6 +1,7 @@
 package com.localvault.app.data.repository
 
 import android.net.Uri
+import com.localvault.app.data.local.db.CollectionPostCrossRef
 import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.CommunitySortOrder
 import com.localvault.app.data.local.db.CommunityStorageItem
@@ -17,9 +18,14 @@ import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
+import com.localvault.app.data.local.db.ReaderFontScale
+import com.localvault.app.data.local.db.ReaderLineSpacing
+import com.localvault.app.data.local.db.SavedCollectionEntity
+import com.localvault.app.data.local.db.SavedCollectionWithStats
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.data.local.db.StorageBreakdown
 import com.localvault.app.data.local.db.TrashAutoEmptyOption
+import com.localvault.app.data.local.db.VaultInsights
 import com.localvault.app.data.security.SecurePreferences
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.ImportedImageFiles
@@ -34,6 +40,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -252,9 +259,9 @@ class VaultRepository(
         withContext(Dispatchers.IO) {
             runCatching {
                 val relPath = when (post.postType) {
-                    PostType.VIDEO -> post.localVideoPath
+                    PostType.VIDEO, PostType.AUDIO -> post.localVideoPath
                     PostType.IMAGE -> post.localImagePath
-                    else -> throw IllegalArgumentException("Only video and image posts can be exported.")
+                    else -> throw IllegalArgumentException("Only video, image, and audio posts can be exported.")
                 }
                 mediaStorage.exportRelativeFileToUri(relPath, destinationUri)
             }
@@ -285,8 +292,10 @@ class VaultRepository(
 
     fun buildExportFileName(post: PostCardItem): String {
         val isVideo = post.postType == PostType.VIDEO
-        val relPath = if (isVideo) post.localVideoPath else post.localImagePath
-        return mediaStorage.buildExportFileName(post.title, relPath, isVideo)
+        val isAudio = post.postType == PostType.AUDIO
+        val relPath = if (isVideo || isAudio) post.localVideoPath else post.localImagePath
+        val baseTitle = post.title.ifBlank { if (isAudio) "local_vault_audio" else "" }
+        return mediaStorage.buildExportFileName(baseTitle, relPath, isVideo)
     }
 
     fun buildMediaItemExportFileName(title: String, media: PostMediaEntity, index: Int): String =
@@ -296,8 +305,13 @@ class VaultRepository(
 
     fun resolveExportMimeType(post: PostCardItem): String {
         val isVideo = post.postType == PostType.VIDEO
-        val relPath = if (isVideo) post.localVideoPath else post.localImagePath
-        return mediaStorage.resolveExportMimeType(relPath, post.mimeType, isVideo)
+        val isAudio = post.postType == PostType.AUDIO
+        val relPath = if (isVideo || isAudio) post.localVideoPath else post.localImagePath
+        return if (isAudio) {
+            post.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mpeg"
+        } else {
+            mediaStorage.resolveExportMimeType(relPath, post.mimeType, isVideo)
+        }
     }
 
     fun resolveMediaItemMimeType(media: PostMediaEntity): String =
@@ -532,6 +546,115 @@ class VaultRepository(
         }
     }
 
+    suspend fun createAudioPostFromUri(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        bodyText: String?,
+        sourceUri: Uri,
+        deleteOriginalAfterSave: Boolean,
+    ): MediaSaveOutcome = withContext(Dispatchers.IO) {
+        val imported = mediaStorage.importAudio(sourceUri)
+        val resolvedTitle = title.trim().ifBlank {
+            imported.suggestedTitle.orEmpty()
+        }
+        val postId = try {
+            db.postDao().insert(
+                PostEntity(
+                    communityId = communityId,
+                    flairId = flairId,
+                    title = resolvedTitle,
+                    postType = PostType.AUDIO,
+                    bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
+                    localVideoPath = imported.relativeAudioPath,
+                    mimeType = imported.mimeType,
+                    contentHash = imported.contentHash,
+                    videoDurationMs = imported.durationMs,
+                ),
+            )
+        } catch (error: Exception) {
+            mediaStorage.deleteRelativeFiles(imported.relativeAudioPath)
+            throw error
+        }
+        securePreferences.lastUsedCommunityId = communityId
+        val deleteResult = if (deleteOriginalAfterSave) {
+            originalFileDeleter.deleteOriginal(sourceUri)
+        } else {
+            null
+        }
+        MediaSaveOutcome(postId = postId, originalDeleteResult = deleteResult)
+    }
+
+    // --- Saved Collections (Instagram-style, Decoy-aware) ---
+
+    fun observeSavedCollections(): Flow<List<SavedCollectionEntity>> =
+        databaseFlow.flatMapLatest { it.savedCollectionDao().observeAll() }
+
+    fun observeCollectionIdsForPost(postId: Long): Flow<List<Long>> =
+        databaseFlow.flatMapLatest { it.savedCollectionDao().observeCollectionIdsForPost(postId) }
+
+    fun observePostsInCollection(collectionId: Long): Flow<List<PostCardItem>> =
+        combine(databaseFlow, isDecoyModeFlow) { dbInstance, decoyOnly -> dbInstance to decoyOnly }
+            .flatMapLatest { (dbInstance, decoyOnly) ->
+                dbInstance.savedCollectionDao().observePostsInCollection(collectionId, decoyOnly)
+            }
+
+    fun observeSavedCollectionsWithStats(): Flow<List<SavedCollectionWithStats>> =
+        combine(databaseFlow, isDecoyModeFlow) { dbInstance, decoyOnly -> dbInstance to decoyOnly }
+            .flatMapLatest { (dbInstance, decoyOnly) ->
+                val dao = dbInstance.savedCollectionDao()
+                combine(
+                    dao.observeAll(),
+                    dao.observeAllCrossRefs(),
+                    dao.observeAllVisiblePostsForCovers(decoyOnly),
+                    observeAllPostMediaMap(),
+                ) { collections, refs, visiblePosts, mediaMap ->
+                    val postsById = visiblePosts.associateBy { it.id }
+                    val refsByCollection = refs.groupBy { it.collectionId }
+                    collections.map { col ->
+                        val members = refsByCollection[col.id]
+                            .orEmpty()
+                            .mapNotNull { postsById[it.postId] }
+                            .sortedByDescending { it.createdAt }
+                        val covers = members.mapNotNull { p ->
+                            when (p.postType) {
+                                PostType.VIDEO -> p.thumbnailPath
+                                PostType.IMAGE -> mediaMap[p.id]?.firstOrNull()?.relativePath ?: p.localImagePath
+                                else -> null
+                            }?.takeIf { it.isNotBlank() }
+                        }.take(4)
+                        SavedCollectionWithStats(
+                            id = col.id,
+                            name = col.name,
+                            createdAt = col.createdAt,
+                            itemCount = members.size,
+                            coverThumbPaths = covers,
+                        )
+                    }
+                }
+            }
+
+    suspend fun createSavedCollection(rawName: String): Long = withContext(Dispatchers.IO) {
+        val cleaned = rawName.trim()
+        require(cleaned.isNotBlank()) { "Collection name cannot be empty." }
+        db.savedCollectionDao().insert(SavedCollectionEntity(name = cleaned))
+    }
+
+    suspend fun deleteSavedCollection(collectionId: Long) = withContext(Dispatchers.IO) {
+        db.savedCollectionDao().deleteById(collectionId)
+    }
+
+    suspend fun setPostCollections(postId: Long, collectionIds: Set<Long>) = withContext(Dispatchers.IO) {
+        val dao = db.savedCollectionDao()
+        dao.clearPostCollections(postId)
+        collectionIds.forEach { colId ->
+            dao.insertCrossRef(CollectionPostCrossRef(collectionId = colId, postId = postId))
+        }
+        if (collectionIds.isNotEmpty()) {
+            db.postDao().setBookmarked(postId, true)
+        }
+    }
+
     suspend fun createVideoPostFromUri(
         communityId: Long,
         flairId: Long?,
@@ -713,7 +836,7 @@ class VaultRepository(
                     domainBadge = primary.second,
                 )
             }
-            PostType.VIDEO, PostType.IMAGE, PostType.TEXT -> {
+            PostType.VIDEO, PostType.IMAGE, PostType.AUDIO, PostType.TEXT -> {
                 existing.copy(
                     communityId = communityId,
                     flairId = flairId,
@@ -934,6 +1057,18 @@ class VaultRepository(
                     height = imported.height
                 } else if (videoPath.isNullOrBlank()) {
                     throw IllegalArgumentException("Please select a video file.")
+                }
+            }
+            PostType.AUDIO -> {
+                if (newVideoUri != null) {
+                    val imported = mediaStorage.importAudio(newVideoUri)
+                    if (videoPath != null) oldFiles.add(videoPath)
+                    videoPath = imported.relativeAudioPath
+                    mime = imported.mimeType
+                    hash = imported.contentHash
+                    duration = imported.durationMs
+                } else if (videoPath.isNullOrBlank()) {
+                    throw IllegalArgumentException("Please select an audio file.")
                 }
             }
             PostType.IMAGE -> {
@@ -1160,6 +1295,103 @@ class VaultRepository(
 
     fun setFeedDensity(density: FeedDensity) {
         securePreferences.feedDensityName = density.name
+    }
+
+    fun getReaderFontScale(): ReaderFontScale = runCatching {
+        ReaderFontScale.valueOf(securePreferences.readerFontScaleName)
+    }.getOrDefault(ReaderFontScale.NORMAL)
+
+    fun setReaderFontScale(scale: ReaderFontScale) {
+        securePreferences.readerFontScaleName = scale.name
+    }
+
+    fun getReaderLineSpacing(): ReaderLineSpacing = runCatching {
+        ReaderLineSpacing.valueOf(securePreferences.readerLineSpacingName)
+    }.getOrDefault(ReaderLineSpacing.NORMAL)
+
+    fun setReaderLineSpacing(spacing: ReaderLineSpacing) {
+        securePreferences.readerLineSpacingName = spacing.name
+    }
+
+    suspend fun getVaultInsights(): VaultInsights = withContext(Dispatchers.IO) {
+        val visible = loadVisiblePostsSnapshot()
+        val counts = visible.groupingBy { it.postType }.eachCount()
+        val watchedCount = visible.count { it.isWatched }
+        val topCommunities = visible
+            .groupingBy { it.communityName }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(3)
+            .map { it.key to it.value }
+        VaultInsights(
+            totalPosts = visible.size,
+            videoCount = counts[PostType.VIDEO] ?: 0,
+            imageCount = counts[PostType.IMAGE] ?: 0,
+            audioCount = counts[PostType.AUDIO] ?: 0,
+            linkCount = counts[PostType.LINK] ?: 0,
+            textCount = counts[PostType.TEXT] ?: 0,
+            watchedCount = watchedCount,
+            topCommunities = topCommunities,
+        )
+    }
+
+    suspend fun getRelatedPosts(postId: Long, limit: Int = 2): List<PostCardItem> = withContext(Dispatchers.IO) {
+        val allVisible = loadVisiblePostsSnapshot()
+        val current = allVisible.firstOrNull { it.id == postId } ?: return@withContext emptyList()
+        val allIds = allVisible.map { it.id }
+        val notesByPost = if (allIds.isNotEmpty()) {
+            db.postNoteDao().getByPostIds(allIds).groupBy { it.postId }
+        } else {
+            emptyMap()
+        }
+
+        fun tagsFor(post: PostCardItem): Set<String> {
+            val notesText = notesByPost[post.id]?.joinToString(" ") { it.content }.orEmpty()
+            return com.localvault.app.ui.components.MarkdownFormatter.extractHashtags(
+                "${post.title} ${post.bodyText.orEmpty()} $notesText",
+            )
+        }
+
+        val currentTags = tagsFor(current)
+        val candidates = allVisible.filter { it.id != postId }
+
+        if (currentTags.isNotEmpty()) {
+            val tagMatches = candidates
+                .map { candidate ->
+                    val overlap = currentTags.intersect(tagsFor(candidate)).size
+                    candidate to overlap
+                }
+                .filter { it.second > 0 }
+                .sortedWith(
+                    compareByDescending<Pair<PostCardItem, Int>> { it.second }
+                        .thenByDescending { it.first.communityId == current.communityId }
+                        .thenByDescending { it.first.createdAt },
+                )
+                .map { it.first }
+            if (tagMatches.size >= limit) return@withContext tagMatches.take(limit)
+            val fallback = candidates
+                .filter { c -> tagMatches.none { it.id == c.id } }
+                .sortedWith(
+                    compareByDescending<PostCardItem> { it.flairId != null && it.flairId == current.flairId }
+                        .thenByDescending { it.communityId == current.communityId }
+                        .thenByDescending { it.createdAt },
+                )
+            return@withContext (tagMatches + fallback).take(limit)
+        }
+
+        candidates
+            .filter { it.communityId == current.communityId || (it.flairId != null && it.flairId == current.flairId) }
+            .sortedWith(
+                compareByDescending<PostCardItem> { it.flairId != null && it.flairId == current.flairId }
+                    .thenByDescending { it.communityId == current.communityId }
+                    .thenByDescending { it.createdAt },
+            )
+            .take(limit)
+    }
+
+    private suspend fun loadVisiblePostsSnapshot(): List<PostCardItem> {
+        return db.savedCollectionDao().observeAllVisiblePostsForCovers(decoyOnly = isDecoy).first()
     }
 
     suspend fun purgeExpiredTrashIfEnabled(): Int = withContext(Dispatchers.IO) {

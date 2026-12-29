@@ -177,4 +177,21 @@ class MarkdownParserTest {
         )
         assertEquals(listOf(listOf("A|B", "`x|y`", "42")), table.rows)
     }
+
+    @Test
+    fun `extracts hashtags and creates clickable tag links ignoring urls`() {
+        val sample = "Check #AndroidDev and #Kotlin_2! Visit https://example.com/#fragment not #123"
+        val tags = MarkdownFormatter.extractHashtags(sample)
+        assertEquals(setOf("androiddev", "kotlin_2"), tags)
+
+        val clicked = mutableListOf<String>()
+        val annotated = MarkdownFormatter.toAnnotatedString(
+            rawText = "Tag #Compose rocks",
+            onHashtagClick = { clicked.add(it) },
+        )
+        val clickable = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(1, clickable.size)
+        val item = clickable.first().item as androidx.compose.ui.text.LinkAnnotation.Clickable
+        assertEquals("#Compose", item.tag)
+    }
 }

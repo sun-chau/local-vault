@@ -547,3 +547,126 @@ interface PostNoteDao {
     @Query("DELETE FROM post_notes WHERE id = :noteId")
     suspend fun deleteById(noteId: Long)
 }
+
+@Dao
+interface SavedCollectionDao {
+    @Query("SELECT * FROM saved_collections ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<SavedCollectionEntity>>
+
+    @Query("SELECT * FROM saved_collections ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAll(): List<SavedCollectionEntity>
+
+    @Query("SELECT collectionId FROM collection_post_cross_ref WHERE postId = :postId")
+    fun observeCollectionIdsForPost(postId: Long): Flow<List<Long>>
+
+    @Query("SELECT collectionId FROM collection_post_cross_ref WHERE postId = :postId")
+    suspend fun getCollectionIdsForPost(postId: Long): List<Long>
+
+    @Query("SELECT * FROM collection_post_cross_ref")
+    fun observeAllCrossRefs(): Flow<List<CollectionPostCrossRef>>
+
+    @Query(
+        """
+        SELECT
+            p.id,
+            p.communityId,
+            c.name AS communityName,
+            c.accentColorHex AS communityColorHex,
+            c.avatarPath AS communityAvatarPath,
+            p.flairId,
+            f.label AS flairLabel,
+            f.colorHex AS flairColorHex,
+            p.title,
+            p.postType,
+            p.bodyText,
+            p.url,
+            p.domainBadge,
+            p.localVideoPath,
+            p.localImagePath,
+            p.thumbnailPath,
+            p.mimeType,
+            p.contentHash,
+            p.videoDurationMs,
+            p.videoWidth,
+            p.videoHeight,
+            p.lastPlaybackPositionMs,
+            p.isWatched,
+            p.isBookmarked,
+            p.isPinned,
+            p.isDraft,
+            p.deletedAt,
+            p.createdAt,
+            (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
+            (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
+        FROM posts p
+        INNER JOIN collection_post_cross_ref ref ON ref.postId = p.id
+        INNER JOIN communities c ON c.id = p.communityId
+        LEFT JOIN flairs f ON f.id = p.flairId
+        WHERE ref.collectionId = :collectionId
+          AND p.isDraft = 0
+          AND p.deletedAt IS NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        ORDER BY p.isPinned DESC, p.createdAt DESC, p.id DESC
+        """,
+    )
+    fun observePostsInCollection(collectionId: Long, decoyOnly: Boolean): Flow<List<PostCardItem>>
+
+    @Query(
+        """
+        SELECT
+            p.id,
+            p.communityId,
+            c.name AS communityName,
+            c.accentColorHex AS communityColorHex,
+            c.avatarPath AS communityAvatarPath,
+            p.flairId,
+            f.label AS flairLabel,
+            f.colorHex AS flairColorHex,
+            p.title,
+            p.postType,
+            p.bodyText,
+            p.url,
+            p.domainBadge,
+            p.localVideoPath,
+            p.localImagePath,
+            p.thumbnailPath,
+            p.mimeType,
+            p.contentHash,
+            p.videoDurationMs,
+            p.videoWidth,
+            p.videoHeight,
+            p.lastPlaybackPositionMs,
+            p.isWatched,
+            p.isBookmarked,
+            p.isPinned,
+            p.isDraft,
+            p.deletedAt,
+            p.createdAt,
+            (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
+            (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
+        FROM posts p
+        INNER JOIN communities c ON c.id = p.communityId
+        LEFT JOIN flairs f ON f.id = p.flairId
+        WHERE p.isDraft = 0
+          AND p.deletedAt IS NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        ORDER BY p.createdAt DESC, p.id DESC
+        """,
+    )
+    fun observeAllVisiblePostsForCovers(decoyOnly: Boolean): Flow<List<PostCardItem>>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(collection: SavedCollectionEntity): Long
+
+    @Query("DELETE FROM saved_collections WHERE id = :collectionId")
+    suspend fun deleteById(collectionId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCrossRef(crossRef: CollectionPostCrossRef)
+
+    @Query("DELETE FROM collection_post_cross_ref WHERE postId = :postId")
+    suspend fun clearPostCollections(postId: Long)
+
+    @Query("DELETE FROM collection_post_cross_ref WHERE collectionId = :collectionId AND postId = :postId")
+    suspend fun removePostFromCollection(collectionId: Long, postId: Long)
+}

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.RestoreFromTrash
@@ -203,6 +204,11 @@ fun TrashScreen(
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
+                                    PostType.AUDIO -> Icon(
+                                        Icons.Rounded.AudioFile,
+                                        contentDescription = null,
+                                        tint = VaultPrimary,
+                                    )
                                     PostType.LINK -> Icon(
                                         Icons.Rounded.Link,
                                         contentDescription = null,
@@ -224,6 +230,7 @@ fun TrashScreen(
                                         when (post.postType) {
                                             PostType.VIDEO -> "Untitled Video"
                                             PostType.IMAGE -> "Untitled Photo"
+                                            PostType.AUDIO -> "Untitled Audio"
                                             PostType.LINK -> post.domainBadge ?: "Link Post"
                                             PostType.TEXT -> "Untitled Text"
                                         }
