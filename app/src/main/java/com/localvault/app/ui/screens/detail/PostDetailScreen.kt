@@ -913,9 +913,9 @@ fun PostDetailScreen(
 
     if (showDeletePostDialog) {
         ConfirmActionDialog(
-            title = "Delete post?",
-            message = "This permanently removes the post, all notes, and any saved video/thumbnail files.",
-            confirmText = "Delete",
+            title = "Move post to Trash?",
+            message = "This moves the post to Recently Deleted. You can restore it or delete it permanently from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 showDeletePostDialog = false

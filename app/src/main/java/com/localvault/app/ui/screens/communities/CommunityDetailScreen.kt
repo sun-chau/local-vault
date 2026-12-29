@@ -3,6 +3,8 @@ package com.localvault.app.ui.screens.communities
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,10 +32,15 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +80,7 @@ import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.local.db.SortOrder
+import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.components.BulkChangeFlairDialog
@@ -92,6 +100,7 @@ import com.localvault.app.ui.theme.PresetAccentColors
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultBorder
 import com.localvault.app.ui.theme.VaultError
+import com.localvault.app.ui.theme.VaultGreen
 import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultTextPrimary
@@ -111,6 +120,7 @@ import kotlinx.coroutines.launch
 class CommunityDetailViewModel(
     private val communityId: Long,
     private val repository: VaultRepository,
+    private val backupRepository: BackupRepository,
 ) : ViewModel() {
     val community: StateFlow<CommunityEntity?> = repository.observeCommunity(communityId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -217,6 +227,25 @@ class CommunityDetailViewModel(
         }
     }
 
+    fun toggleCommunityPinned() {
+        val current = community.value ?: return
+        viewModelScope.launch {
+            repository.setCommunityPinned(current.id, !current.isPinned)
+        }
+    }
+
+    fun exportCommunity(destinationUri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            runCatching { backupRepository.exportCommunityToZip(communityId, destinationUri) }
+                .onSuccess { summary ->
+                    onDone("Exported community + ${summary.mediaFileCount} media file(s) (${FormatUtils.formatBytes(summary.totalBytes)}).")
+                }
+                .onFailure { err ->
+                    onDone("Export failed: ${err.message ?: "Unknown error"}")
+                }
+        }
+    }
+
     fun toggleWatched(post: PostCardItem) {
         viewModelScope.launch { repository.setWatched(post.id, !post.isWatched) }
     }
@@ -267,7 +296,19 @@ fun CommunityDetailScreen(
 
     var showFlairsDialog by remember { mutableStateOf(false) }
     var showEditCommunityDialog by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var pendingDeletePost by remember { mutableStateOf<PostCardItem?>(null) }
+
+    val exportCommunityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            Toast.makeText(context, "Exporting community…", Toast.LENGTH_SHORT).show()
+            viewModel.exportCommunity(uri) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
@@ -415,12 +456,57 @@ fun CommunityDetailScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, contentDescription = "Panic lock vault")
                     }
-                    IconButton(onClick = { showFlairsDialog = true }) {
-                        Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = "Manage flairs")
-                    }
-                    if (community != null) {
-                        IconButton(onClick = { showEditCommunityDialog = true }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Edit community")
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Community options")
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                        ) {
+                            community?.let { current ->
+                                DropdownMenuItem(
+                                    text = { Text(if (current.isPinned) "Unpin Community" else "Pin Community") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.PushPin,
+                                            contentDescription = null,
+                                            tint = if (current.isPinned) VaultGreen else VaultTextSecondary,
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.toggleCommunityPinned()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export Community (.zip)") },
+                                    leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val safeName = current.name.replace(Regex("[^a-zA-Z0-9_-]+"), "_").ifBlank { "community" }
+                                        exportCommunityLauncher.launch("local_vault_${safeName}.zip")
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Manage Flairs") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showFlairsDialog = true
+                                },
+                            )
+                            if (community != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit Community") },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showEditCommunityDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -616,9 +702,9 @@ fun CommunityDetailScreen(
     pendingDeletePost?.let { post ->
         val label = if (post.title.isNotBlank()) "\"${post.title}\"" else "this post"
         ConfirmActionDialog(
-            title = "Delete post?",
-            message = "This permanently deletes $label and any associated media files.",
-            confirmText = "Delete",
+            title = "Move post to Trash?",
+            message = "This moves $label to Recently Deleted. You can restore it or delete it permanently from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId == post.id) videoController.stopAndRelease()
@@ -657,9 +743,9 @@ fun CommunityDetailScreen(
 
     if (showBulkDeleteDialog) {
         ConfirmActionDialog(
-            title = "Delete ${selectedIds.size} selected post(s)?",
-            message = "All selected posts, their notes, and any saved media files will be permanently removed.",
-            confirmText = "Delete All",
+            title = "Move ${selectedIds.size} post(s) to Trash?",
+            message = "Selected posts will be moved to Recently Deleted. You can restore them or permanently erase them from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId in selectedIds) videoController.stopAndRelease()

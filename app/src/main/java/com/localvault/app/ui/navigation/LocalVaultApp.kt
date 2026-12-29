@@ -84,6 +84,8 @@ import com.localvault.app.ui.screens.saved.SavedScreen
 import com.localvault.app.ui.screens.saved.SavedViewModel
 import com.localvault.app.ui.screens.settings.SettingsScreen
 import com.localvault.app.ui.screens.settings.SettingsViewModel
+import com.localvault.app.ui.screens.settings.TrashScreen
+import com.localvault.app.ui.screens.settings.TrashViewModel
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
@@ -109,6 +111,7 @@ private object Routes {
     const val TRIM_VIDEO = "trim_video/{postId}"
     const val SWIPE_POSTS = "swipe_posts?communityId={communityId}&flairId={flairId}&query={query}&sort={sort}"
     const val SETTINGS = "settings"
+    const val TRASH = "trash"
 
     fun communityDetail(id: Long) = "community/$id"
     fun postDetail(id: Long) = "post/$id"
@@ -267,7 +270,9 @@ fun LocalVaultApp(appContainer: AppContainer) {
 
             composable(BottomTab.COMMUNITIES.route) {
                 val vm: CommunitiesViewModel = viewModel(
-                    factory = simpleFactory { CommunitiesViewModel(appContainer.vaultRepository) },
+                    factory = simpleFactory {
+                        CommunitiesViewModel(appContainer.vaultRepository, appContainer.backupRepository)
+                    },
                 )
                 CommunitiesScreen(
                     viewModel = vm,
@@ -306,7 +311,11 @@ fun LocalVaultApp(appContainer: AppContainer) {
                 val vm: CommunityDetailViewModel = viewModel(
                     key = "community_$communityId",
                     factory = simpleFactory {
-                        CommunityDetailViewModel(communityId, appContainer.vaultRepository)
+                        CommunityDetailViewModel(
+                            communityId,
+                            appContainer.vaultRepository,
+                            appContainer.backupRepository,
+                        )
                     },
                 )
                 CommunityDetailScreen(
@@ -478,6 +487,17 @@ fun LocalVaultApp(appContainer: AppContainer) {
                     },
                 )
                 SettingsScreen(
+                    viewModel = vm,
+                    onOpenTrash = { navController.navigate(Routes.TRASH) },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(Routes.TRASH) {
+                val vm: TrashViewModel = viewModel(
+                    factory = simpleFactory { TrashViewModel(appContainer.vaultRepository) },
+                )
+                TrashScreen(
                     viewModel = vm,
                     onBack = { navController.popBackStack() },
                 )

@@ -455,13 +455,9 @@ fun SavedScreen(
     pendingDelete?.let { post ->
         val label = if (post.title.isNotBlank()) "\"${post.title}\"" else "This post"
         ConfirmActionDialog(
-            title = "Delete post?",
-            message = if (post.postType == PostType.VIDEO) {
-                "$label and its saved video and thumbnail files will be permanently removed."
-            } else {
-                "$label and all its notes will be permanently deleted."
-            },
-            confirmText = "Delete",
+            title = "Move post to Trash?",
+            message = "$label will be moved to Recently Deleted. You can restore it or delete it permanently from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId == post.id) {
@@ -509,9 +505,9 @@ fun SavedScreen(
 
     if (showBulkDeleteDialog) {
         ConfirmActionDialog(
-            title = "Delete ${selectedIds.size} selected post(s)?",
-            message = "All selected posts, their notes, and any saved video/image/thumbnail files will be permanently removed.",
-            confirmText = "Delete All",
+            title = "Move ${selectedIds.size} post(s) to Trash?",
+            message = "Selected posts will be moved to Recently Deleted. You can restore them or permanently erase them from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId in selectedIds) {

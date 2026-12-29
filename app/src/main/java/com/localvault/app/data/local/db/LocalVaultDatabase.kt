@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PostMediaEntity::class,
         PostNoteEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -122,13 +122,29 @@ abstract class LocalVaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `communities` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `posts` ADD COLUMN `deletedAt` INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_posts_deletedAt` ON `posts` (`deletedAt`)")
+            }
+        }
+
         fun build(context: Context): LocalVaultDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 LocalVaultDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                )
                 .addCallback(
                     object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -99,6 +100,7 @@ import com.localvault.app.ui.components.PostTypeFilterPill
 import com.localvault.app.ui.components.VaultMediaExporter
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultBorder
+import com.localvault.app.ui.theme.VaultGreen
 import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultSurfaceVariant
@@ -626,6 +628,18 @@ fun HomeFeedScreen(
                                             .background(cColor),
                                     )
                                 },
+                                trailingIcon = if (community.isPinned) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PushPin,
+                                            contentDescription = "Pinned",
+                                            tint = VaultGreen,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                                 onClick = {
                                     viewModel.selectCommunity(community.id)
                                     communityMenuExpanded = false
@@ -789,13 +803,9 @@ fun HomeFeedScreen(
     pendingDelete?.let { post ->
         val label = post.title.ifBlank { "This post" }.let { if (post.title.isNotBlank()) "\"$it\"" else it }
         ConfirmActionDialog(
-            title = "Delete post?",
-            message = if (post.postType == PostType.VIDEO) {
-                "$label and its saved video and thumbnail files will be permanently removed from this device."
-            } else {
-                "$label and all its notes will be permanently deleted."
-            },
-            confirmText = "Delete",
+            title = "Move post to Trash?",
+            message = "$label will be moved to Recently Deleted. You can restore it or delete it permanently from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId == post.id) {
@@ -843,9 +853,9 @@ fun HomeFeedScreen(
 
     if (showBulkDeleteDialog) {
         ConfirmActionDialog(
-            title = "Delete ${selectedIds.size} selected post(s)?",
-            message = "All selected posts, their notes, and any saved video/image/thumbnail files will be permanently removed.",
-            confirmText = "Delete All",
+            title = "Move ${selectedIds.size} post(s) to Trash?",
+            message = "Selected posts will be moved to Recently Deleted. You can restore them or permanently erase them from Settings → Recently Deleted.",
+            confirmText = "Move to Trash",
             isDestructive = true,
             onConfirm = {
                 if (playbackState.activePostId in selectedIds) {

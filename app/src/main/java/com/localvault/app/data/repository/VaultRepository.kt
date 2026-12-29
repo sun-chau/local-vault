@@ -113,6 +113,11 @@ class VaultRepository(
             database.postDao().observeDrafts(decoyOnly = decoy)
         }
 
+    fun observeTrashedPosts(): Flow<List<PostCardItem>> =
+        dbAndMode.flatMapLatest { (database, decoy) ->
+            database.postDao().observeTrashed(decoyOnly = decoy)
+        }
+
     fun observePostDetail(postId: Long): Flow<PostCardItem?> =
         dbAndMode.flatMapLatest { (database, decoy) ->
             database.postDao().observePostDetail(postId, decoyOnly = decoy)
@@ -316,6 +321,10 @@ class VaultRepository(
         if (oldAvatarPath != null && oldAvatarPath != newAvatarPath) {
             mediaStorage.deleteRelativeFiles(oldAvatarPath)
         }
+    }
+
+    suspend fun setCommunityPinned(communityId: Long, isPinned: Boolean) = withContext(Dispatchers.IO) {
+        db.communityDao().setPinned(communityId, isPinned)
     }
 
     suspend fun deleteCommunity(communityId: Long): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1003,7 +1012,8 @@ class VaultRepository(
     }
 
     suspend fun bulkDeletePosts(postIds: Set<Long>) = withContext(Dispatchers.IO) {
-        postIds.forEach { deletePost(it) }
+        if (postIds.isEmpty()) return@withContext
+        db.postDao().bulkSoftDelete(postIds.toList(), System.currentTimeMillis())
     }
 
     suspend fun replaceTrimmedVideo(postId: Long, tempTrimmedFile: File) = withContext(Dispatchers.IO) {
@@ -1060,7 +1070,24 @@ class VaultRepository(
             }
         }
 
+    /**
+     * Moves a published post to Trash (soft-delete). Drafts are permanently deleted immediately
+     * so abandoned drafts never clutter Trash.
+     */
     suspend fun deletePost(postId: Long) = withContext(Dispatchers.IO) {
+        val existing = db.postDao().getById(postId) ?: return@withContext
+        if (existing.isDraft) {
+            permanentlyDeletePost(postId)
+        } else {
+            db.postDao().softDeleteById(postId, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun restorePost(postId: Long) = withContext(Dispatchers.IO) {
+        db.postDao().restoreFromTrash(postId)
+    }
+
+    suspend fun permanentlyDeletePost(postId: Long) = withContext(Dispatchers.IO) {
         val paths = db.postDao().getMediaPathsByPostId(postId)
         val galleryPaths = db.postMediaDao().getByPost(postId).map { it.relativePath }
         db.postDao().deleteById(postId)
@@ -1074,6 +1101,12 @@ class VaultRepository(
         if (galleryPaths.isNotEmpty()) {
             mediaStorage.deleteRelativeFiles(*galleryPaths.toTypedArray())
         }
+    }
+
+    suspend fun emptyTrash(): Int = withContext(Dispatchers.IO) {
+        val ids = db.postDao().getTrashedPostIds(decoyOnly = isDecoy)
+        ids.forEach { permanentlyDeletePost(it) }
+        ids.size
     }
 
     suspend fun addNote(

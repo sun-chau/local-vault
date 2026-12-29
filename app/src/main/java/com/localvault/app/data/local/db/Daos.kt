@@ -18,14 +18,15 @@ interface CommunityDao {
             c.accentColorHex,
             c.avatarPath,
             c.isDecoyVisible,
+            c.isPinned,
             c.createdAt,
             COUNT(p.id) AS postCount,
             COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND p.isWatched = 0 THEN 1 ELSE 0 END), 0) AS unwatchedCount
         FROM communities c
-        LEFT JOIN posts p ON p.communityId = c.id AND p.isDraft = 0
+        LEFT JOIN posts p ON p.communityId = c.id AND p.isDraft = 0 AND p.deletedAt IS NULL
         WHERE (:decoyOnly = 0 OR c.isDecoyVisible = 1)
         GROUP BY c.id
-        ORDER BY c.name COLLATE NOCASE ASC
+        ORDER BY c.isPinned DESC, c.name COLLATE NOCASE ASC
         """,
     )
     fun observeCommunitiesWithStats(decoyOnly: Boolean): Flow<List<CommunityWithStats>>
@@ -34,7 +35,7 @@ interface CommunityDao {
         """
         SELECT * FROM communities
         WHERE (:decoyOnly = 0 OR isDecoyVisible = 1)
-        ORDER BY name COLLATE NOCASE ASC
+        ORDER BY isPinned DESC, name COLLATE NOCASE ASC
         """,
     )
     fun observeAll(decoyOnly: Boolean): Flow<List<CommunityEntity>>
@@ -43,10 +44,13 @@ interface CommunityDao {
         """
         SELECT * FROM communities
         WHERE (:decoyOnly = 0 OR isDecoyVisible = 1)
-        ORDER BY name COLLATE NOCASE ASC
+        ORDER BY isPinned DESC, name COLLATE NOCASE ASC
         """,
     )
     suspend fun getAll(decoyOnly: Boolean): List<CommunityEntity>
+
+    @Query("UPDATE communities SET isPinned = :isPinned WHERE id = :id")
+    suspend fun setPinned(id: Long, isPinned: Boolean)
 
     @Query(
         """
@@ -83,6 +87,9 @@ interface FlairDao {
 
     @Query("SELECT * FROM flairs WHERE communityId = :communityId ORDER BY label COLLATE NOCASE ASC")
     suspend fun getByCommunity(communityId: Long): List<FlairEntity>
+
+    @Query("SELECT * FROM flairs ORDER BY id ASC")
+    suspend fun getAll(): List<FlairEntity>
 
     @Query(
         """
@@ -135,6 +142,7 @@ interface PostDao {
             p.isBookmarked,
             p.isPinned,
             p.isDraft,
+            p.deletedAt,
             p.createdAt,
             (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
             (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
@@ -143,6 +151,7 @@ interface PostDao {
         LEFT JOIN flairs f ON f.id = p.flairId
         WHERE (:decoyOnly = 0 OR c.isDecoyVisible = 1)
           AND p.isDraft = 0
+          AND p.deletedAt IS NULL
           AND (:communityId IS NULL OR p.communityId = :communityId)
           AND (:flairId IS NULL OR p.flairId = :flairId)
           AND (:postType IS NULL OR p.postType = :postType)
@@ -206,6 +215,7 @@ interface PostDao {
             p.isBookmarked,
             p.isPinned,
             p.isDraft,
+            p.deletedAt,
             p.createdAt,
             (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
             (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
@@ -248,6 +258,7 @@ interface PostDao {
             p.isBookmarked,
             p.isPinned,
             p.isDraft,
+            p.deletedAt,
             p.createdAt,
             (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
             (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
@@ -255,6 +266,7 @@ interface PostDao {
         INNER JOIN communities c ON c.id = p.communityId
         LEFT JOIN flairs f ON f.id = p.flairId
         WHERE p.isDraft = 1
+          AND p.deletedAt IS NULL
           AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
         ORDER BY p.createdAt DESC, p.id DESC
         """,
@@ -263,11 +275,80 @@ interface PostDao {
 
     @Query(
         """
+        SELECT
+            p.id,
+            p.communityId,
+            c.name AS communityName,
+            c.accentColorHex AS communityColorHex,
+            c.avatarPath AS communityAvatarPath,
+            p.flairId,
+            f.label AS flairLabel,
+            f.colorHex AS flairColorHex,
+            p.title,
+            p.postType,
+            p.bodyText,
+            p.url,
+            p.domainBadge,
+            p.localVideoPath,
+            p.localImagePath,
+            p.thumbnailPath,
+            p.mimeType,
+            p.contentHash,
+            p.videoDurationMs,
+            p.videoWidth,
+            p.videoHeight,
+            p.lastPlaybackPositionMs,
+            p.isWatched,
+            p.isBookmarked,
+            p.isPinned,
+            p.isDraft,
+            p.deletedAt,
+            p.createdAt,
+            (SELECT COUNT(*) FROM post_notes n WHERE n.postId = p.id) AS noteCount,
+            (SELECT COUNT(*) FROM post_media m WHERE m.postId = p.id) AS mediaCount
+        FROM posts p
+        INNER JOIN communities c ON c.id = p.communityId
+        LEFT JOIN flairs f ON f.id = p.flairId
+        WHERE p.deletedAt IS NOT NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        ORDER BY p.deletedAt DESC, p.id DESC
+        """,
+    )
+    fun observeTrashed(decoyOnly: Boolean): Flow<List<PostCardItem>>
+
+    @Query(
+        """
+        SELECT p.id FROM posts p
+        INNER JOIN communities c ON c.id = p.communityId
+        WHERE p.deletedAt IS NOT NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        """,
+    )
+    suspend fun getTrashedPostIds(decoyOnly: Boolean): List<Long>
+
+    @Query("SELECT * FROM posts")
+    suspend fun getAll(): List<PostEntity>
+
+    @Query("SELECT * FROM posts WHERE communityId = :communityId AND isDraft = 0 AND deletedAt IS NULL")
+    suspend fun getActiveByCommunity(communityId: Long): List<PostEntity>
+
+    @Query("UPDATE posts SET deletedAt = :deletedAt WHERE id = :postId")
+    suspend fun softDeleteById(postId: Long, deletedAt: Long)
+
+    @Query("UPDATE posts SET deletedAt = :deletedAt WHERE id IN (:postIds)")
+    suspend fun bulkSoftDelete(postIds: List<Long>, deletedAt: Long)
+
+    @Query("UPDATE posts SET deletedAt = NULL WHERE id = :postId")
+    suspend fun restoreFromTrash(postId: Long)
+
+    @Query(
+        """
         SELECT p.id AS postId, p.title AS title, c.name AS communityName
         FROM posts p
         INNER JOIN communities c ON c.id = p.communityId
         WHERE p.url = :normalizedUrl
           AND p.isDraft = 0
+          AND p.deletedAt IS NULL
           AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
         LIMIT 1
         """,
@@ -281,6 +362,7 @@ interface PostDao {
         INNER JOIN communities c ON c.id = p.communityId
         WHERE p.contentHash = :contentHash
           AND p.isDraft = 0
+          AND p.deletedAt IS NULL
           AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
         LIMIT 1
         """,
@@ -332,7 +414,8 @@ interface PostDao {
             p.thumbnailPath
         FROM posts p
         INNER JOIN communities c ON c.id = p.communityId
-        WHERE (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        WHERE p.deletedAt IS NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
         """,
     )
     suspend fun getPostFileBreakdownRows(decoyOnly: Boolean): List<PostFileBreakdownRow>
@@ -396,6 +479,12 @@ interface PostMediaDao {
 interface PostNoteDao {
     @Query("SELECT * FROM post_notes WHERE postId = :postId ORDER BY createdAt ASC, id ASC")
     fun observeByPost(postId: Long): Flow<List<PostNoteEntity>>
+
+    @Query("SELECT * FROM post_notes WHERE postId = :postId ORDER BY createdAt ASC, id ASC")
+    suspend fun getByPost(postId: Long): List<PostNoteEntity>
+
+    @Query("SELECT * FROM post_notes WHERE postId IN (:postIds) ORDER BY createdAt ASC, id ASC")
+    suspend fun getByPostIds(postIds: List<Long>): List<PostNoteEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(note: PostNoteEntity): Long

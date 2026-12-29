@@ -30,7 +30,9 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +69,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.CommunityWithStats
+import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.components.ColorPickerRow
@@ -77,6 +80,7 @@ import com.localvault.app.ui.theme.PresetAccentColors
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultBorder
 import com.localvault.app.ui.theme.VaultError
+import com.localvault.app.ui.theme.VaultGreen
 import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultTextMuted
@@ -90,6 +94,7 @@ import java.io.File
 
 class CommunitiesViewModel(
     private val repository: VaultRepository,
+    private val backupRepository: BackupRepository,
 ) : ViewModel() {
     val communities: StateFlow<List<CommunityWithStats>> = repository.observeCommunitiesWithStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -130,6 +135,7 @@ class CommunitiesViewModel(
                 accentColorHex = stats.accentColorHex,
                 avatarPath = stats.avatarPath,
                 isDecoyVisible = stats.isDecoyVisible,
+                isPinned = stats.isPinned,
                 createdAt = stats.createdAt,
             )
             val result = runCatching {
@@ -144,6 +150,24 @@ class CommunitiesViewModel(
                 )
             }
             onResult(result)
+        }
+    }
+
+    fun togglePinned(community: CommunityWithStats) {
+        viewModelScope.launch {
+            repository.setCommunityPinned(community.id, !community.isPinned)
+        }
+    }
+
+    fun exportCommunity(communityId: Long, destinationUri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            runCatching { backupRepository.exportCommunityToZip(communityId, destinationUri) }
+                .onSuccess { summary ->
+                    onDone("Exported community + ${summary.mediaFileCount} media file(s) (${FormatUtils.formatBytes(summary.totalBytes)}).")
+                }
+                .onFailure { err ->
+                    onDone("Export failed: ${err.message ?: "Unknown error"}")
+                }
         }
     }
 
@@ -168,6 +192,20 @@ fun CommunitiesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingCommunity by remember { mutableStateOf<CommunityWithStats?>(null) }
     var deletingCommunity by remember { mutableStateOf<CommunityWithStats?>(null) }
+    var pendingExportCommunity by remember { mutableStateOf<CommunityWithStats?>(null) }
+
+    val exportCommunityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        val target = pendingExportCommunity
+        pendingExportCommunity = null
+        if (uri != null && target != null) {
+            Toast.makeText(context, "Exporting ${FormatUtils.formatCommunityName(target.name)}…", Toast.LENGTH_SHORT).show()
+            viewModel.exportCommunity(target.id, uri) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     Scaffold(
         containerColor = VaultBackground,
@@ -223,6 +261,12 @@ fun CommunitiesScreen(
                         community = community,
                         avatarFile = viewModel.resolveMediaFile(community.avatarPath),
                         onClick = { onOpenCommunity(community.id) },
+                        onTogglePin = { viewModel.togglePinned(community) },
+                        onExport = {
+                            pendingExportCommunity = community
+                            val safeName = community.name.replace(Regex("[^a-zA-Z0-9_-]+"), "_").ifBlank { "community" }
+                            exportCommunityLauncher.launch("local_vault_${safeName}.zip")
+                        },
                         onEdit = { editingCommunity = community },
                         onDelete = { deletingCommunity = community },
                     )
@@ -307,6 +351,8 @@ private fun CommunityRowCard(
     community: CommunityWithStats,
     avatarFile: File?,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onExport: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -357,12 +403,26 @@ private fun CommunityRowCard(
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = FormatUtils.formatCommunityName(community.name),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = FormatUtils.formatCommunityName(community.name),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (community.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = VaultGreen,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
                 if (community.description.isNotBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -392,6 +452,29 @@ private fun CommunityRowCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text(if (community.isPinned) "Unpin Community" else "Pin Community") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.PushPin,
+                                contentDescription = null,
+                                tint = if (community.isPinned) VaultGreen else VaultTextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export Community (.zip)") },
+                        leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onExport()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Edit") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },

@@ -29,7 +29,7 @@ The merged release manifest declares **only**:
 
 ## Key Features
 
-- **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), Decoy Mode visibility toggles, and color-coded flairs.
+- **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), **Pin / Unpin to top**, Decoy Mode visibility toggles, **single-community `.zip` export**, and color-coded flairs.
 - **4 Post Types:**
   - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), shared live `ExoPlayer` for seamless **Feed ↔ Post Detail ↔ Fullscreen ↔ Back** handoff, persisted resume position & auto-watched at 90%, YouTube-style gestures (live horizontal drag scrub, double-tap ±10s, hold-for-2x), `2.5.dp` hairline progress bar, `48.dp` touch targets, `Loop` / `Auto-Next` / `Off` playback modes, orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
   - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
@@ -48,11 +48,22 @@ The merged release manifest declares **only**:
   - 4–6 digit PIN + Biometric unlock with configurable auto-lock timeout, **One-Tap Panic Lock**, optional **Instant Lock on Screen Off** (`ACTION_SCREEN_OFF`), and a persistent **30-second cooldown after 5 consecutive wrong PIN attempts**.
   - **Decoy / Guest PIN Mode:** Separate same-length PIN showing only communities flagged `isDecoyVisible = true` while hiding decoy/backup controls in Settings.
   - **App Icon & Name Disguise:** 4 `<activity-alias>` launcher entries (`Local Vault`, `Calculator`, `Quick Notes`, `Files`) switched via `PackageManager` with automatic vault lock.
-- **Offline `.zip` Backup & Restore:** Packages the WAL-checkpointed Room SQLite database plus `vault_videos/`, `vault_images/`, `vault_thumbs/`, and `vault_avatars/` into a single Storage Access Framework `.zip` archive (with Zip Slip protection and SQLite header validation on restore).
+- **Offline `.zip` Backup, Smart Merge & Trash Protection:** Packages the WAL-checkpointed Room SQLite database plus `vault_videos/`, `vault_images/`, `vault_thumbs/`, and `vault_avatars/` into a single Storage Access Framework `.zip` archive (full vault or single community). Supports **Merge with Existing** (smart duplicate skipping, note merging, watched/bookmarked preservation, Trash un-deletion) and **Replace All** (with red confirmation warning), plus a **Recently Deleted / Trash** safety net with Restore, Delete Permanently, and Empty Trash.
 
 ---
 
-## Version History (v1.0 → v1.5)
+## Version History (v1.0 → v1.6)
+
+### v1.6.0 (`versionCode = 7`) — Smart Merge Import, Community Export, Trash & Pinned Communities
+- **Smart `.zip` Import (`Merge` vs. `Replace All`):** Choosing a backup `.zip` now offers **Merge with Existing (Recommended)** or **Replace All (Full Wipe & Restore)**:
+  - Opens staged backup DB read-only (backward-compatible with older schemas via `PRAGMA table_info`).
+  - Matches communities by case-insensitive name (creating new ones with avatars) and flairs per community.
+  - Detects duplicate posts via `contentHash` (`VIDEO`/`IMAGE`), normalized URL (`LINK`), or exact `title + bodyText` (`TEXT`). On duplicate: skips duplicating post & media files, merges non-duplicate `PostNoteEntity` items (remapping `parentNoteId`), preserves `isWatched` / `isBookmarked` / `isPinned`, and un-deletes matches from Trash.
+  - Displays a clear merge summary dialog (`"Imported X new posts • Merged Y notes • Skipped Z duplicates"`).
+- **Single-Community `.zip` Export:** Added **Export Community (.zip)** to `CommunitiesScreen` and `CommunityDetailScreen` menus, exporting a standalone v8 SQLite DB containing only that community's flairs, active posts, `post_media`, notes, and referenced media files—100% compatible with Merge/Replace Import.
+- **Recently Deleted / Trash Safety Net (`TrashScreen`):** Added `posts.deletedAt` soft-delete (excluded from feeds, counts, search, drafts, and Decoy mode; files protected from orphan cleanup). Single/bulk deletes move posts to Trash, accessible via **Settings → Recently Deleted** with **Restore**, **Delete Permanently** (removes media files from `filesDir`), and **Empty Trash**.
+- **Pin Favorite Communities to Top:** Added `communities.isPinned` with **Pin / Unpin Community** in community overflow menus; pinned communities stay at the top of `CommunitiesScreen` and the `r/All ▾` filter list.
+- **Room Migration `7 → 8`:** Added `communities.isPinned`, `posts.deletedAt`, and `index_posts_deletedAt` (schema exported at `8.json`).
 
 ### v1.5.0 (`versionCode = 6`) — Seamless Playback, Fluid Gestures & Storage Breakdown
 - **Seamless Playback Continuity & Auto-Watched at 90%:** Added `posts.lastPlaybackPositionMs` (saved periodically, on pause/release, reset to `0` on completion) and automatically sets `isWatched = true` once playback crosses **90%** of `videoDurationMs`. Shared an app-scoped `FeedVideoController` in `AppContainer` so navigating **Home / Community Detail / Saved ↔ Post Detail ↔ Fullscreen ↔ Back** reuses the live `ExoPlayer` without interruption.
@@ -140,6 +151,7 @@ Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalV
 | `v5` | `4 → 5` | `communities.isDecoyVisible`, `posts.isPinned`, indexed `posts.contentHash` |
 | `v6` | `5 → 6` | `communities.avatarPath`, indexed `posts.isDraft` |
 | `v7` | `6 → 7` | `posts.lastPlaybackPositionMs` |
+| `v8` | `7 → 8` | `communities.isPinned`, indexed `posts.deletedAt` |
 
 ---
 
@@ -164,7 +176,7 @@ app/src/main/java/com/localvault/app/
     │   ├── lock/          # PinSetupScreen & LockScreen (cooldown & biometrics)
     │   ├── player/        # FullscreenPlayerScreen, SwipePostsScreen, VideoTrimScreen
     │   ├── saved/         # SavedScreen (Watch Later, smart random picker, bulk actions)
-    │   └── settings/      # SettingsScreen (security, disguise, storage, .zip backup/restore)
+    │   └── settings/      # SettingsScreen (security, disguise, storage breakdown, .zip backup/merge), TrashScreen
     └── theme/             # Dark Material 3 color palette & typography
 ```
 

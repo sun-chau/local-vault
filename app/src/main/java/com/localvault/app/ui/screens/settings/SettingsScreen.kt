@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -77,6 +78,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.StorageBreakdown
 import com.localvault.app.data.repository.BackupRepository
+import com.localvault.app.data.repository.MergeImportSummary
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.security.AppDisguiseManager
 import com.localvault.app.data.security.AppDisguiseOption
@@ -112,6 +114,12 @@ class SettingsViewModel(
 
     private val _storageBreakdown = MutableStateFlow(StorageBreakdown(emptyList(), emptyList()))
     val storageBreakdown: StateFlow<StorageBreakdown> = _storageBreakdown.asStateFlow()
+
+    val trashedCount: StateFlow<Int> = MutableStateFlow(0).also { flow ->
+        viewModelScope.launch {
+            vaultRepository.observeTrashedPosts().collect { flow.value = it.size }
+        }
+    }
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -166,6 +174,24 @@ class SettingsViewModel(
         }
     }
 
+    fun mergeVault(uri: Uri, onDone: (Result<MergeImportSummary>) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _busyMessage.value = "Merging backup archive…"
+            try {
+                val summary = backupRepository.mergeVaultFromZip(uri)
+                LocalThumbnailCache.clear()
+                refreshStorage()
+                onDone(Result.success(summary))
+            } catch (error: Exception) {
+                onDone(Result.failure(error))
+            } finally {
+                _isBusy.value = false
+                _busyMessage.value = null
+            }
+        }
+    }
+
     fun restoreVault(uri: Uri, onDone: (String) -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -189,6 +215,7 @@ class SettingsViewModel(
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onOpenTrash: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -201,6 +228,7 @@ fun SettingsScreen(
     val canBio = remember { viewModel.appLockManager.canUseBiometric() }
     val storageStats by viewModel.storageStats.collectAsState()
     val storageBreakdown by viewModel.storageBreakdown.collectAsState()
+    val trashedCount by viewModel.trashedCount.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
     val busyMessage by viewModel.busyMessage.collectAsState()
 
@@ -210,7 +238,9 @@ fun SettingsScreen(
     var showDecoyPinDialog by remember { mutableStateOf(false) }
     var showDisguiseDialog by remember { mutableStateOf(false) }
     var showTimeoutDialog by remember { mutableStateOf(false) }
-    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingReplaceUri by remember { mutableStateOf<Uri?>(null) }
+    var mergeResultSummary by remember { mutableStateOf<MergeImportSummary?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshStorage()
@@ -230,7 +260,7 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            pendingRestoreUri = uri
+            pendingImportUri = uri
         }
     }
 
@@ -434,6 +464,19 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Clean Up Orphaned Files")
                         }
+
+                        HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+
+                        SettingsRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            title = "Recently Deleted",
+                            subtitle = if (trashedCount == 0) {
+                                "Trash is empty"
+                            } else {
+                                "$trashedCount item(s) waiting in Trash"
+                            },
+                            onClick = onOpenTrash,
+                        )
 
                         HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
 
@@ -716,18 +759,103 @@ fun SettingsScreen(
         )
     }
 
-    pendingRestoreUri?.let { uri ->
+    pendingImportUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            containerColor = VaultSurface,
+            title = { Text("Import Backup (.zip)", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Choose how to import this archive:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextSecondary,
+                    )
+                    Text(
+                        text = "• Merge with Existing (Recommended): Adds new communities & posts, skips duplicate files, merges new notes, and un-deletes matching posts from Trash.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultTextSecondary,
+                    )
+                    Text(
+                        text = "• Replace All: Wipes your current vault database and replaces all media files with the archive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = com.localvault.app.ui.theme.VaultError,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingImportUri = null
+                        viewModel.mergeVault(uri) { result ->
+                            result.onSuccess { summary ->
+                                mergeResultSummary = summary
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    "Merge failed: ${err.message ?: "Invalid archive"}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    },
+                ) {
+                    Text("Merge")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            pendingImportUri = null
+                            pendingReplaceUri = uri
+                        },
+                    ) {
+                        Text("Replace All", color = com.localvault.app.ui.theme.VaultError)
+                    }
+                    TextButton(onClick = { pendingImportUri = null }) {
+                        Text("Cancel")
+                    }
+                }
+            },
+        )
+    }
+
+    pendingReplaceUri?.let { uri ->
         ConfirmActionDialog(
-            title = "Restore backup?",
-            message = "Restoring will replace your current database, videos, and thumbnails with the contents of this archive. Your PIN and lock settings remain unchanged.",
-            confirmText = "Restore",
+            title = "Replace entire vault?",
+            message = "WARNING: This will permanently WIPE your current database, videos, images, thumbnails, and avatars and replace them with this archive. Your PIN and lock settings remain unchanged.",
+            confirmText = "Wipe & Replace",
             isDestructive = true,
-            onDismiss = { pendingRestoreUri = null },
+            onDismiss = { pendingReplaceUri = null },
             onConfirm = {
-                pendingRestoreUri = null
+                pendingReplaceUri = null
                 viewModel.restoreVault(uri) { msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
+            },
+        )
+    }
+
+    mergeResultSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { mergeResultSummary = null },
+            containerColor = VaultSurface,
+            title = { Text("Merge Complete", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(summary.toDisplayMessage(), style = MaterialTheme.typography.bodyMedium)
+                    if (summary.communitiesCreated > 0) {
+                        Text(
+                            text = "Created ${summary.communitiesCreated} new communit${if (summary.communitiesCreated == 1) "y" else "ies"}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VaultTextSecondary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { mergeResultSummary = null }) { Text("Done") }
             },
         )
     }
