@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.ArrowDropDown
@@ -23,8 +24,12 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,21 +73,29 @@ fun PostTypeFilterPill(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val isActive = selectedType != null
     val label = when (selectedType) {
-        null -> "All"
-        PostType.VIDEO -> "Videos"
-        PostType.IMAGE -> "Photos"
-        PostType.LINK -> "Links"
-        PostType.TEXT -> "Text"
+        null -> "Type: All"
+        PostType.VIDEO -> "Type: Videos"
+        PostType.IMAGE -> "Type: Photos"
+        PostType.LINK -> "Type: Links"
+        PostType.TEXT -> "Type: Text"
+    }
+    val typeIcon = when (selectedType) {
+        null -> Icons.Rounded.FilterList
+        PostType.VIDEO -> Icons.Rounded.VideoLibrary
+        PostType.IMAGE -> Icons.Rounded.Image
+        PostType.LINK -> Icons.Rounded.Link
+        PostType.TEXT -> Icons.AutoMirrored.Rounded.Article
     }
 
     Box(modifier = modifier) {
         Surface(
-            color = if (selectedType != null) VaultPrimary.copy(alpha = 0.16f) else VaultSurface,
+            color = if (isActive) VaultPrimary.copy(alpha = 0.24f) else VaultSurface,
             shape = RoundedCornerShape(999.dp),
             border = BorderStroke(
                 1.dp,
-                if (selectedType != null) VaultPrimary.copy(alpha = 0.55f) else VaultBorder,
+                if (isActive) VaultPrimary.copy(alpha = 0.85f) else VaultBorder,
             ),
             modifier = Modifier
                 .height(28.dp)
@@ -90,13 +103,20 @@ fun PostTypeFilterPill(
                 .clickable { expanded = true },
         ) {
             Row(
-                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Icon(
+                    imageVector = typeIcon,
+                    contentDescription = null,
+                    tint = if (isActive) VaultPrimary else VaultTextSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        color = if (selectedType != null) VaultPrimary else VaultTextPrimary,
+                        color = if (isActive) VaultPrimary else VaultTextPrimary,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     maxLines = 1,
@@ -105,7 +125,7 @@ fun PostTypeFilterPill(
                 Icon(
                     imageVector = Icons.Rounded.ArrowDropDown,
                     contentDescription = "Filter by post type",
-                    tint = if (selectedType != null) VaultPrimary else VaultTextSecondary,
+                    tint = if (isActive) VaultPrimary else VaultTextSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }

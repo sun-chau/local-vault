@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +63,7 @@ import com.localvault.app.ui.components.BulkSelectionTopBar
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.components.MediaThumbnailGrid
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.VaultMediaExporter
 import com.localvault.app.ui.theme.VaultBackground
@@ -190,6 +193,7 @@ fun SavedScreen(
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    var isGridView by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
 
     BackHandler(enabled = selectionMode) {
@@ -267,6 +271,17 @@ fun SavedScreen(
                 actions = {
                     IconButton(
                         onClick = {
+                            videoController.stopAndRelease()
+                            isGridView = !isGridView
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
+                        )
+                    }
+                    IconButton(
+                        onClick = {
                             val bookmarkedUnwatched = posts.filter { !it.isWatched }.randomOrNull()
                             if (bookmarkedUnwatched != null) {
                                 videoController.stopAndRelease()
@@ -340,6 +355,27 @@ fun SavedScreen(
                         },
                     )
                 }
+            } else if (isGridView) {
+                MediaThumbnailGrid(
+                    posts = posts,
+                    mediaMap = mediaMap,
+                    effectiveMediaList = viewModel::effectiveMediaList,
+                    resolveMediaFile = viewModel::resolveMediaFile,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    onPostClick = { post ->
+                        if (selectionMode) {
+                            selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                        } else {
+                            videoController.stopAndRelease()
+                            onOpenPost(post.id)
+                        }
+                    },
+                    onPostLongClick = { post ->
+                        videoController.stopAndRelease()
+                        selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                    },
+                )
             } else {
                 LazyColumn(
                     state = listState,

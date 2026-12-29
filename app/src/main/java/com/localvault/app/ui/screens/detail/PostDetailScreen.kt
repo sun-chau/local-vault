@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -105,6 +107,7 @@ import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
 import com.localvault.app.ui.components.InlineVideoPlayerBox
+import com.localvault.app.ui.components.LocalThumbnailCache
 import com.localvault.app.ui.components.MarkdownOutlinedTextField
 import com.localvault.app.ui.components.MarkdownText
 import com.localvault.app.ui.components.MarkdownToolbar
@@ -170,6 +173,16 @@ class PostDetailViewModel(
     }
 
     fun resolveMediaFile(relativePath: String?) = repository.resolveMediaFile(relativePath)
+
+    fun setThumbnailAtTimestamp(timestampMs: Long, onResult: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.updateVideoThumbnailFromTimestamp(postId, timestampMs)
+            if (result.isSuccess) {
+                LocalThumbnailCache.clear()
+            }
+            onResult(result)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -210,6 +223,7 @@ fun PostDetailScreen(
     }
     val carouselState = rememberPagerState(pageCount = { effectiveMedia.size.coerceAtLeast(1) })
     var exportMenuExpanded by remember { mutableStateOf(false) }
+    var videoMenuExpanded by remember { mutableStateOf(false) }
 
     val videoController = remember { FeedVideoController(context, scope) }
     val playbackState by videoController.state.collectAsState()
@@ -292,17 +306,70 @@ fun PostDetailScreen(
                                     )
                                 }
                             }
-                        } else if (current.postType == PostType.VIDEO || current.postType == PostType.IMAGE) {
-                            if (current.postType == PostType.VIDEO && onTrimVideo != null) {
-                                IconButton(
-                                    onClick = {
-                                        videoController.stopAndRelease()
-                                        onTrimVideo(current.id)
-                                    },
+                        } else if (current.postType == PostType.VIDEO) {
+                            Box {
+                                IconButton(onClick = { videoMenuExpanded = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Video options")
+                                }
+                                DropdownMenu(
+                                    expanded = videoMenuExpanded,
+                                    onDismissRequest = { videoMenuExpanded = false },
                                 ) {
-                                    Icon(Icons.Rounded.ContentCut, contentDescription = "Trim video")
+                                    DropdownMenuItem(
+                                        text = { Text("Set Frame as Thumbnail") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            videoMenuExpanded = false
+                                            val ts = if (playbackState.activePostId == current.id) {
+                                                playbackState.positionMs
+                                            } else {
+                                                0L
+                                            }
+                                            viewModel.setThumbnailAtTimestamp(ts) { result ->
+                                                result.onSuccess {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Thumbnail updated at ${FormatUtils.formatDuration(ts)}",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        err.message ?: "Failed to update thumbnail.",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (onTrimVideo != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Trim / Compress Video") },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            },
+                                            onClick = {
+                                                videoMenuExpanded = false
+                                                videoController.stopAndRelease()
+                                                onTrimVideo(current.id)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Save to Device") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            videoMenuExpanded = false
+                                            mediaExporter.saveSinglePost(current)
+                                        },
+                                    )
                                 }
                             }
+                        } else if (current.postType == PostType.IMAGE) {
                             IconButton(onClick = { mediaExporter.saveSinglePost(current) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = "Save to device")
                             }

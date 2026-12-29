@@ -23,9 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -80,6 +82,7 @@ import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.MediaThumbnailGrid
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.PostTypeFilterPill
 import com.localvault.app.ui.components.VaultMediaExporter
@@ -267,6 +270,7 @@ fun CommunityDetailScreen(
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    var isGridView by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
 
     BackHandler(enabled = selectionMode) {
@@ -364,6 +368,17 @@ fun CommunityDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            videoController.stopAndRelease()
+                            isGridView = !isGridView
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
+                        )
+                    }
                     community?.let { current ->
                         IconButton(
                             onClick = {
@@ -449,6 +464,27 @@ fun CommunityDetailScreen(
                         subtitle = "Tap + Create below to save a video, photo, link, or note into this community.",
                     )
                 }
+            } else if (isGridView) {
+                MediaThumbnailGrid(
+                    posts = posts,
+                    mediaMap = mediaMap,
+                    effectiveMediaList = viewModel::effectiveMediaList,
+                    resolveMediaFile = viewModel::resolveMediaFile,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    onPostClick = { post ->
+                        if (selectionMode) {
+                            selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                        } else {
+                            videoController.stopAndRelease()
+                            onOpenPost(post.id)
+                        }
+                    },
+                    onPostLongClick = { post ->
+                        videoController.stopAndRelease()
+                        selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                    },
+                )
             } else {
                 LazyColumn(
                     state = listState,

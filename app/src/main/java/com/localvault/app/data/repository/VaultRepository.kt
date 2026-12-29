@@ -873,6 +873,32 @@ class VaultRepository(
         db.postDao().setPinned(postId, isPinned)
     }
 
+    suspend fun updateVideoThumbnailFromTimestamp(postId: Long, timestampMs: Long): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val existing = db.postDao().getById(postId)
+                    ?: throw IllegalArgumentException("Post not found.")
+                require(existing.postType == PostType.VIDEO) {
+                    "Custom thumbnails are only available for video posts."
+                }
+                val newThumbPath = mediaStorage.captureThumbnailAtTimestamp(
+                    relativeVideoPath = existing.localVideoPath,
+                    timestampMs = timestampMs,
+                )
+                val oldThumbPath = existing.thumbnailPath
+                try {
+                    db.postDao().update(existing.copy(thumbnailPath = newThumbPath))
+                } catch (error: Exception) {
+                    mediaStorage.deleteRelativeFiles(newThumbPath)
+                    throw error
+                }
+                if (!oldThumbPath.isNullOrBlank() && oldThumbPath != newThumbPath) {
+                    mediaStorage.deleteRelativeFiles(oldThumbPath)
+                }
+                newThumbPath
+            }
+        }
+
     suspend fun bulkMoveToCommunity(postIds: Set<Long>, communityId: Long) = withContext(Dispatchers.IO) {
         if (postIds.isEmpty()) return@withContext
         db.postDao().bulkMoveToCommunity(postIds.toList(), communityId)

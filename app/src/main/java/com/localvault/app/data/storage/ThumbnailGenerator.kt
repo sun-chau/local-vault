@@ -111,6 +111,50 @@ class ThumbnailGenerator(private val context: Context) {
         )
     }
 
+    suspend fun extractFrameAtTimestamp(
+        videoFile: File,
+        thumbnailFile: File,
+        timestampMs: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        var thumbSaved = false
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val timeUs = timestampMs.coerceAtLeast(0L) * 1000L
+            val rawFrame = retriever.getFrameAtTime(
+                timeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+            ) ?: retriever.getFrameAtTime(
+                timeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+
+            if (rawFrame != null) {
+                val scaled = scaleDownIfNeeded(rawFrame, maxDimensionPx)
+                try {
+                    thumbnailFile.parentFile?.mkdirs()
+                    FileOutputStream(thumbnailFile).use { out ->
+                        thumbSaved = scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+                        out.flush()
+                    }
+                } finally {
+                    if (scaled !== rawFrame) {
+                        scaled.recycle()
+                    }
+                    rawFrame.recycle()
+                }
+            }
+        } catch (_: Exception) {
+            if (thumbnailFile.exists()) {
+                thumbnailFile.delete()
+            }
+            thumbSaved = false
+        } finally {
+            runCatching { retriever.release() }
+        }
+        thumbSaved && thumbnailFile.exists() && thumbnailFile.length() > 0L
+    }
+
     private fun scaleDownIfNeeded(source: Bitmap, maxDim: Int): Bitmap {
         val largest = max(source.width, source.height)
         if (largest <= maxDim || largest <= 0) return source

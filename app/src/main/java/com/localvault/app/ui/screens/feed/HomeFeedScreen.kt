@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
@@ -541,16 +542,16 @@ fun HomeFeedScreen(
                 Box {
                     val accent = selectedCommunity?.let { FormatUtils.parseColorOrDefault(it.accentColorHex) } ?: VaultPrimary
                     Surface(
-                        color = if (selectedCommunity != null) accent.copy(alpha = 0.16f) else VaultSurface,
+                        color = if (selectedCommunity != null) accent.copy(alpha = 0.24f) else VaultSurface,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, if (selectedCommunity != null) accent.copy(alpha = 0.55f) else VaultBorder),
+                        border = BorderStroke(1.dp, if (selectedCommunity != null) accent.copy(alpha = 0.85f) else VaultBorder),
                         modifier = Modifier
                             .height(28.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { communityMenuExpanded = true },
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                            modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (selectedCommunity != null) {
@@ -561,9 +562,17 @@ fun HomeFeedScreen(
                                         .background(accent),
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Groups,
+                                    contentDescription = null,
+                                    tint = VaultTextSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
                             }
                             Text(
-                                text = selectedCommunity?.let { FormatUtils.formatCommunityName(it.name) } ?: "All",
+                                text = selectedCommunity?.let { FormatUtils.formatCommunityName(it.name) } ?: "r/All",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = if (selectedCommunity != null) accent else VaultTextPrimary,
                                     fontWeight = FontWeight.SemiBold,

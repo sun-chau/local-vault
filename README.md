@@ -31,7 +31,7 @@ The merged release manifest declares **only**:
 
 - **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), Decoy Mode visibility toggles, and color-coded flairs.
 - **4 Post Types:**
-  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), one active player at a time, auto-pause/release on scroll/navigation/background, seek bar, mute toggle, playback speed (`1x–2x`), orientation-aware fullscreen player, **offline Media3 Transformer video trimmer**, and single-file export.
+  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), one active player at a time, auto-pause/release on scroll/navigation/background, seek bar, mute toggle, playback speed (`1x–2x`), orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
   - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
   - `LINK`: Auto-prepends `https://`, extracts domain badges, opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
   - `TEXT`: Lightweight native Compose Markdown renderer with **8-line feed collapse** (`Show more` / `Show less`), zero WebView overhead.
@@ -43,7 +43,7 @@ The merged release manifest declares **only**:
 - **Drafts & Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`):**
   - Save unfinished posts as drafts (excluded from feeds/counts/duplicate checks) with a **Save Draft / Discard / Cancel** prompt on Back and a **Drafts** selector at the top of Create Post.
   - Lightweight translucent `ShareReceiverActivity` supports write-only Quick-Save for `text/plain`, `video/*`, and single/multiple `image/*` (with a toggle for `"1 multi-photo post"` vs `"separate posts"`), plus optional `"Delete original file after saving"`.
-- **Bulk Multi-Select Management:** Long-press any card in Home, Community Detail, or Saved to enter selection mode with **Select All**, **Move to Community**, **Change Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** (with full disk cleanup).
+- **Bulk Multi-Select & Grid Browsing:** Long-press any card in Home, Community Detail, or Saved to enter selection mode with **Select All**, **Move to Community**, **Change Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** (with full disk cleanup). Switch between classic list cards and a **2-column thumbnail grid** in Community Detail and Saved.
 - **Security & Disguise:**
   - 4–6 digit PIN + Biometric unlock with configurable auto-lock timeout, **One-Tap Panic Lock**, optional **Instant Lock on Screen Off** (`ACTION_SCREEN_OFF`), and a persistent **30-second cooldown after 5 consecutive wrong PIN attempts**.
   - **Decoy / Guest PIN Mode:** Separate same-length PIN showing only communities flagged `isDecoyVisible = true` while hiding decoy/backup controls in Settings.
@@ -52,7 +52,14 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.3)
+## Version History (v1.0 → v1.4)
+
+### v1.4.0 (`versionCode = 5`) — Visual Grid, Compression & Thumbnail Polish
+- **Distinct Filter Chip Labels (`HomeFeedScreen` & `CommunityDetailScreen`):** Community selector now reads **`r/All ▾`** (with community icon) and post-type selector reads **`Type: All ▾`** (`Type: Videos ▾`, `Type: Photos ▾`, `Type: Links ▾`, `Type: Text ▾`) with matching icons and stronger accent container highlights when non-default filters are active.
+- **Resolution Compression in Trim Screen (`VideoTrimScreen`):** Added `Original` / `720p` / `480p` output resolution chips powered by `media3-effect:1.6.1` (`Presentation.createForHeight(...)`) via `EditedMediaItem.setEffects(...)`, plus a live estimated output file size readout (`Est. ~XX MB`). Supports compressing without trimming.
+- **Visual Media Grid Toggle (`CommunityDetailScreen` & `SavedScreen`):** Added a compact List / Grid toggle in the top bar switching between feed cards and a 2-column `MediaThumbnailGrid` showing video duration badges, play overlays, `1/N` multi-photo badges, pinned/watched status icons, mini link/text cards, and full long-press multi-select support.
+- **Set Custom Thumbnail Frame (`PostDetailScreen`):** Added **Set Frame as Thumbnail** to the video overflow menu, capturing the current playback timestamp (`OPTION_CLOSEST` with `OPTION_CLOSEST_SYNC` fallback) via `MediaMetadataRetriever` into `vault_thumbs/<uuid>.jpg`, updating Room `posts.thumbnailPath`, removing the old thumbnail, and clearing `LocalThumbnailCache`.
+- Room database schema unchanged at **v6** (all existing user data preserved).
 
 ### v1.3.0 (`versionCode = 4`) — Bulk Management, Video Trimming & Smart Filtering
 - **Long-Press Bulk Multi-Select Mode** across `HomeFeedScreen`, `CommunityDetailScreen`, and `SavedScreen` with card checkboxes, `BackHandler` exit, and contextual top action bar (**Select All**, **Move to Community**, **Change Flair** / **Remove Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** with cascading media file cleanup).
@@ -106,7 +113,7 @@ The merged release manifest declares **only**:
 | SDK Targets | `minSdk = 26` (Android 8.0), `targetSdk = 36`, `compileSdk = 36.1` | — |
 | Navigation | `androidx.navigation:navigation-compose` | `2.9.0` |
 | Persistence | Room (`runtime`, `ktx`, `compiler`, `testing`) | `2.7.0` |
-| Media & Editing | AndroidX Media3 (`exoplayer`, `ui`, `transformer`) | `1.6.1` |
+| Media & Editing | AndroidX Media3 (`exoplayer`, `ui`, `transformer`, `effect`) | `1.6.1` |
 | Security | `androidx.biometric` / `androidx.security:security-crypto` | `1.1.0` / `1.1.0-alpha06` |
 | Async & Tests | Kotlinx Coroutines / JUnit 4 | `1.10.2` / `4.13.2` |
 
@@ -138,7 +145,7 @@ app/src/main/java/com/localvault/app/
 │   └── storage/           # MediaStorageManager, ThumbnailGenerator, OriginalFileDeleter, UrlMetadataParser, FormatUtils
 ├── di/                    # AppContainer (manual DI)
 └── ui/
-    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaCarousel, VideoPlayer, PinPad
+    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaThumbnailGrid, MediaCarousel, VideoPlayer, PinPad
     ├── navigation/        # LocalVaultApp NavHost & compact 4-item bottom bar
     ├── screens/
     │   ├── communities/   # CommunitiesScreen, CommunityDetailScreen

@@ -400,6 +400,27 @@ class MediaStorageManager(
         }
     }
 
+    suspend fun captureThumbnailAtTimestamp(
+        relativeVideoPath: String?,
+        timestampMs: Long,
+    ): String = withContext(Dispatchers.IO) {
+        ensureDirectories()
+        val videoFile = resolveRelativePath(relativeVideoPath)
+            ?: throw IOException("Video file path is invalid.")
+        if (!videoFile.exists() || !videoFile.isFile) {
+            throw IOException("Saved video file no longer exists.")
+        }
+        val uuid = UUID.randomUUID().toString()
+        val relativeThumbPath = "$THUMBS_DIR_NAME/$uuid.jpg"
+        val destThumb = File(filesRoot, relativeThumbPath)
+        val ok = thumbnailGenerator.extractFrameAtTimestamp(videoFile, destThumb, timestampMs)
+        if (!ok) {
+            runCatching { if (destThumb.exists()) destThumb.delete() }
+            throw IOException("Unable to extract video frame at this timestamp.")
+        }
+        relativeThumbPath
+    }
+
     private fun computeFileSha256(file: File): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { inStream ->

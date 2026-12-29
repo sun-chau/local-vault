@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAs
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,9 +64,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -83,6 +87,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
+private enum class TrimResolution(val label: String, val targetHeightPx: Int?) {
+    ORIGINAL("Original", null),
+    HD_720("720p", 720),
+    SD_480("480p", 480),
+}
+
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,6 +107,9 @@ fun VideoTrimScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var sourceFile by remember { mutableStateOf<File?>(null) }
+    var sourceSizeBytes by remember { mutableLongStateOf(0L) }
+    var sourceHeightPx by remember { mutableIntStateOf(0) }
+    var selectedResolution by remember { mutableStateOf(TrimResolution.ORIGINAL) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var startMs by remember { mutableLongStateOf(0L) }
     var endMs by remember { mutableLongStateOf(0L) }
@@ -126,6 +139,8 @@ fun VideoTrimScreen(
             return@LaunchedEffect
         }
         sourceFile = file
+        sourceSizeBytes = file.length().coerceAtLeast(0L)
+        sourceHeightPx = minOf(post.videoWidth, post.videoHeight).takeIf { it > 0 } ?: 0
         val fallbackDur = post.videoDurationMs.coerceAtLeast(0L)
         if (fallbackDur > 0L) {
             durationMs = fallbackDur
@@ -202,7 +217,7 @@ fun VideoTrimScreen(
             activeTempFile = tempOut
             isTransforming = true
             transformProgress = 0f
-            transformModeLabel = if (replaceExisting) "Trimming & replacing video…" else "Creating trimmed copy…"
+            transformModeLabel = if (replaceExisting) "Processing & replacing video…" else "Creating processed copy…"
 
             val clippedItem = MediaItem.Builder()
                 .setUri(Uri.fromFile(input))
@@ -213,7 +228,18 @@ fun VideoTrimScreen(
                         .build(),
                 )
                 .build()
-            val editedMediaItem = EditedMediaItem.Builder(clippedItem).build()
+            val targetHeight = selectedResolution.targetHeightPx
+            val effects = if (targetHeight != null) {
+                Effects(
+                    emptyList(),
+                    listOf(Presentation.createForHeight(targetHeight)),
+                )
+            } else {
+                Effects.EMPTY
+            }
+            val editedMediaItem = EditedMediaItem.Builder(clippedItem)
+                .setEffects(effects)
+                .build()
 
             val transformer = Transformer.Builder(context)
                 .addListener(
@@ -277,8 +303,29 @@ fun VideoTrimScreen(
 
     val safeTotalMs = durationMs.coerceAtLeast(1L)
     val selectedDurationMs = (endMs - startMs).coerceAtLeast(0L)
-    val canTrim = isReady && !isTransforming && selectedDurationMs >= 500L &&
-        (startMs > 0L || endMs < durationMs)
+    val isTrimmed = startMs > 0L || endMs < durationMs
+    val isRescaled = selectedResolution != TrimResolution.ORIGINAL
+    val canTrim = isReady && !isTransforming && selectedDurationMs >= 500L && (isTrimmed || isRescaled)
+
+    val estimatedOutputBytes = remember(sourceSizeBytes, selectedDurationMs, safeTotalMs, selectedResolution, sourceHeightPx) {
+        if (sourceSizeBytes <= 0L) {
+            0L
+        } else {
+            val timeRatio = (selectedDurationMs.toDouble() / safeTotalMs.toDouble()).coerceIn(0.0, 1.0)
+            val targetH = selectedResolution.targetHeightPx
+            val resRatio = when {
+                targetH == null -> 1.0
+                sourceHeightPx > targetH -> {
+                    val scale = targetH.toDouble() / sourceHeightPx.toDouble()
+                    (scale * scale).coerceIn(0.22, 0.92)
+                }
+                targetH == 720 -> 0.65
+                targetH == 480 -> 0.40
+                else -> 1.0
+            }
+            (sourceSizeBytes * timeRatio * resRatio).toLong().coerceAtLeast(1L)
+        }
+    }
 
     Scaffold(
         containerColor = VaultBackground,
@@ -427,6 +474,45 @@ fun VideoTrimScreen(
                         )
                         Text(
                             text = FormatUtils.formatDuration(durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VaultTextSecondary,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TrimResolution.entries.forEach { option ->
+                                val selected = selectedResolution == option
+                                FilterChip(
+                                    selected = selected,
+                                    enabled = isReady && !isTransforming,
+                                    onClick = { selectedResolution = option },
+                                    label = { Text(option.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = VaultPrimary.copy(alpha = 0.24f),
+                                        selectedLabelColor = VaultPrimary,
+                                    ),
+                                )
+                            }
+                        }
+                        if (estimatedOutputBytes > 0L) {
+                            Text(
+                                text = "Est. ~${FormatUtils.formatBytes(estimatedOutputBytes)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isRescaled || isTrimmed) VaultPrimary else VaultTextSecondary,
+                            )
+                        }
+                    }
+                    if (sourceSizeBytes > 0L && (isRescaled || isTrimmed)) {
+                        Text(
+                            text = "Original size: ${FormatUtils.formatBytes(sourceSizeBytes)} (estimate varies by codec/bitrate)",
                             style = MaterialTheme.typography.labelSmall,
                             color = VaultTextSecondary,
                         )
