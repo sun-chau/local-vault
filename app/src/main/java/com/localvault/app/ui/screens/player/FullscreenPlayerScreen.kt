@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.localvault.app.R
@@ -174,17 +175,8 @@ fun FullscreenPlayerScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                sharedVideoController.stopAndRelease()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-        }
-    }
+    // Note: Do NOT stop playback on NavBackStackEntry ON_STOP (which fires during navigation & exit transitions).
+    // Real app backgrounding is handled by ProcessLifecycleOwner in LocalVaultApp.kt.
 
     // Auto-hide controls after 2.5 seconds of active playback
     LaunchedEffect(controlsVisible, playbackState.isPlaying, speedMenuExpanded, isScrubbing) {
@@ -206,12 +198,14 @@ fun FullscreenPlayerScreen(
         if (activePlayer != null) {
             var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-            // Force clean TextureView surface binding when entering fullscreen with an already-playing ExoPlayer
+            // Bind TextureView surface cleanly once ready (avoiding forced view.player = null resets)
             LaunchedEffect(activePlayer, playerViewRef) {
                 val view = playerViewRef ?: return@LaunchedEffect
-                view.player = null
-                view.player = activePlayer
-                (view.videoSurfaceView as? TextureView)?.let { tv ->
+                if (view.player !== activePlayer) {
+                    view.player = activePlayer
+                }
+                val tv = view.videoSurfaceView as? TextureView
+                if (tv != null && tv.isAvailable) {
                     activePlayer.setVideoTextureView(tv)
                 }
             }
@@ -241,9 +235,10 @@ fun FullscreenPlayerScreen(
                     if (playerViewRef === view) {
                         playerViewRef = null
                     }
+                    val exitingPlayer = view.player as? ExoPlayer
                     val tv = view.videoSurfaceView as? TextureView
-                    if (tv != null) {
-                        runCatching { activePlayer.clearVideoTextureView(tv) }
+                    if (tv != null && exitingPlayer != null && sharedVideoController.player === exitingPlayer) {
+                        runCatching { exitingPlayer.clearVideoTextureView(tv) }
                     }
                     view.player = null
                 },
@@ -430,7 +425,7 @@ fun FullscreenPlayerScreen(
             }
         }
 
-        // Sleek interactive 3.dp hairline progress bar inside 28.dp tap+drag touch hitbox
+        // Sleek interactive 3.dp hairline progress bar inside 32.dp tap+drag touch hitbox
         HairlineVideoProgressBar(
             progress = progress,
             isScrubbing = isScrubbing,
@@ -440,6 +435,7 @@ fun FullscreenPlayerScreen(
             onSeekFinished = { target ->
                 sharedVideoController.seekTo(target)
                 sharedVideoController.persistCurrent(completed = false)
+                controlsVisible = true
             },
             onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
             modifier = Modifier

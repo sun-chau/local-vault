@@ -245,18 +245,8 @@ fun PostDetailScreen(
     var replyingToNote by remember { mutableStateOf<PostNoteEntity?>(null) }
     var showDeletePostDialog by remember { mutableStateOf(false) }
 
-    // Keep playback alive when pressing Back to the feed card; stop only when app backgrounds.
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                videoController.stopAndRelease()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    // Note: Do NOT stop playback on NavBackStackEntry ON_STOP (fires during Feed <-> Detail <-> Fullscreen transitions).
+    // Real app backgrounding is handled by ProcessLifecycleOwner in LocalVaultApp.kt.
 
     Scaffold(
         modifier = Modifier

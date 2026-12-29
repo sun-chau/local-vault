@@ -317,25 +317,16 @@ fun HomeFeedScreen(
         }
     }
 
-    // Pause only on explicit app backgrounding; allow seamless handoff to PostDetail / Fullscreen
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                videoController.stopAndRelease()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    // Note: Do NOT stop playback on NavBackStackEntry ON_STOP (which fires during navigation pushes/pops).
+    // Real app backgrounding is handled by ProcessLifecycleOwner in LocalVaultApp.kt.
 
-    // Automatically stop & release inline video when its card scrolls off-screen
-    LaunchedEffect(listState, playbackState.activePostId) {
+    // Automatically stop & release inline video when its card scrolls off-screen (only while this feed is visible)
+    LaunchedEffect(listState, playbackState.activePostId, lifecycleOwner) {
         val activeId = playbackState.activePostId ?: return@LaunchedEffect
         snapshotFlow {
+            val isVisibleScreen = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             val visible = listState.layoutInfo.visibleItemsInfo
-            visible.isEmpty() || visible.any { it.key == activeId }
+            !isVisibleScreen || visible.isEmpty() || visible.any { it.key == activeId }
         }
             .distinctUntilChanged()
             .collect { isVisible ->

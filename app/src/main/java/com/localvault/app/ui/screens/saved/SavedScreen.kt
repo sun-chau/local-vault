@@ -232,23 +232,15 @@ fun SavedScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                videoController.stopAndRelease()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    // Note: Do NOT stop playback on NavBackStackEntry ON_STOP (fires during navigation pushes/pops).
+    // Real app backgrounding is handled by ProcessLifecycleOwner in LocalVaultApp.kt.
 
-    LaunchedEffect(listState, playbackState.activePostId) {
+    LaunchedEffect(listState, playbackState.activePostId, lifecycleOwner) {
         val activeId = playbackState.activePostId ?: return@LaunchedEffect
         snapshotFlow {
+            val isVisibleScreen = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             val visible = listState.layoutInfo.visibleItemsInfo
-            visible.isEmpty() || visible.any { it.key == activeId }
+            !isVisibleScreen || visible.isEmpty() || visible.any { it.key == activeId }
         }
             .distinctUntilChanged()
             .collect { isVisible ->

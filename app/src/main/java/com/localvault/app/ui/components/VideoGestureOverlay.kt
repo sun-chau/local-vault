@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,19 +41,27 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.theme.VaultPrimary
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
- * Sleek interactive hairline progress bar (3.dp visual track expanding to 5.dp while scrubbing,
- * with a subtle circular thumb dot when controls are visible or actively scrubbing).
- * Wrapped in a 28.dp tall touch hitbox supporting BOTH direct tap-to-seek and direct slider drag.
+ * YouTube-style interactive hairline progress bar:
+ * - 3.dp rounded track (expands to 5.dp while scrubbing) inside a 32.dp tall touch hitbox.
+ * - Pixel-accurate, vertically-centered thumb dot with subtle outer halo ring when visible/scrubbing.
+ * - Floating preview timestamp bubble (`05:12 / 10:00`) clamped above the thumb during drag.
+ * - Supports direct tap-to-seek and throttled (~45ms) drag-to-seek with haptic feedback.
  */
 @Composable
 fun HairlineVideoProgressBar(
@@ -65,21 +74,34 @@ fun HairlineVideoProgressBar(
     onSeekFinished: ((Long) -> Unit)? = null,
     onScrubbingChanged: ((Boolean) -> Unit)? = null,
 ) {
-    val barHeight by animateDpAsState(
-        targetValue = if (isScrubbing) 5.dp else 3.dp,
-        label = "hairlineHeight",
-    )
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
     var localDragging by remember { mutableStateOf(false) }
     var localFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     var barWidthPx by remember { mutableFloatStateOf(1f) }
+    var bubbleWidthPx by remember { mutableFloatStateOf(0f) }
+    var lastSeekUptimeMs by remember { mutableLongStateOf(0L) }
 
     val latestDuration by rememberUpdatedState(durationMs)
     val latestOnSeekLive by rememberUpdatedState(onSeekLive)
     val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
     val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
 
+    val activeScrub = isScrubbing || localDragging
+    val barHeight by animateDpAsState(
+        targetValue = if (activeScrub) 5.dp else 3.dp,
+        label = "hairlineHeight",
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (activeScrub) 14.dp else 10.dp,
+        label = "hairlineThumbSize",
+    )
+
     val activeFraction = if (localDragging) localFraction else progress.coerceIn(0f, 1f)
     val interactive = durationMs > 0L && (onSeekLive != null || onSeekFinished != null)
+    val previewMs = (activeFraction * durationMs.coerceAtLeast(1L)).toLong()
+    val thumbVisible = showThumb || activeScrub
 
     Box(
         modifier = modifier
@@ -87,7 +109,7 @@ fun HairlineVideoProgressBar(
             .then(
                 if (interactive) {
                     Modifier
-                        .height(28.dp)
+                        .height(32.dp)
                         .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
@@ -95,6 +117,7 @@ fun HairlineVideoProgressBar(
                                 if (dur > 0L) {
                                     val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
                                     val target = (fraction * dur).toLong()
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     latestOnSeekFinished?.invoke(target)
                                         ?: latestOnSeekLive?.invoke(target)
                                 }
@@ -107,6 +130,8 @@ fun HairlineVideoProgressBar(
                                     if (dur > 0L) {
                                         localDragging = true
                                         localFraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                        lastSeekUptimeMs = SystemClock.uptimeMillis()
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         latestOnScrubbingChanged?.invoke(true)
                                         latestOnSeekLive?.invoke((localFraction * dur).toLong())
                                     }
@@ -114,8 +139,9 @@ fun HairlineVideoProgressBar(
                                 onDragEnd = {
                                     if (localDragging) {
                                         val dur = latestDuration
+                                        val target = (localFraction * dur).toLong()
                                         localDragging = false
-                                        latestOnSeekFinished?.invoke((localFraction * dur).toLong())
+                                        latestOnSeekFinished?.invoke(target)
                                         latestOnScrubbingChanged?.invoke(false)
                                     }
                                 },
@@ -130,7 +156,11 @@ fun HairlineVideoProgressBar(
                                     if (localDragging && dur > 0L) {
                                         change.consume()
                                         localFraction = (localFraction + dragAmount / barWidthPx).coerceIn(0f, 1f)
-                                        latestOnSeekLive?.invoke((localFraction * dur).toLong())
+                                        val now = SystemClock.uptimeMillis()
+                                        if (now - lastSeekUptimeMs >= 45L) {
+                                            lastSeekUptimeMs = now
+                                            latestOnSeekLive?.invoke((localFraction * dur).toLong())
+                                        }
                                     }
                                 },
                             )
@@ -141,38 +171,76 @@ fun HairlineVideoProgressBar(
             ),
         contentAlignment = Alignment.BottomStart,
     ) {
+        // Floating preview timestamp bubble directly above thumb while dragging the bar
+        if (interactive && localDragging && durationMs > 0L) {
+            val bubbleGapPx = with(density) { 26.dp.toPx() }
+            val desiredCenterX = activeFraction * barWidthPx
+            val maxLeft = (barWidthPx - bubbleWidthPx - with(density) { 6.dp.toPx() }).coerceAtLeast(0f)
+            val bubbleX = (desiredCenterX - bubbleWidthPx / 2f).coerceIn(with(density) { 6.dp.toPx() }, maxLeft)
+            Surface(
+                color = Color.Black.copy(alpha = 0.86f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .onSizeChanged { bubbleWidthPx = it.width.toFloat() }
+                    .offset { IntOffset(bubbleX.roundToInt(), -bubbleGapPx.roundToInt()) },
+            ) {
+                Text(
+                    text = "${FormatUtils.formatDuration(previewMs)} / ${FormatUtils.formatDuration(durationMs)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        // Track + vertically-centered thumb inside a shared height container
+        val rowHeight = if (thumbVisible) 18.dp else barHeight
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(barHeight)
-                .background(Color.White.copy(alpha = 0.30f)),
+                .height(rowHeight),
+            contentAlignment = Alignment.CenterStart,
         ) {
+            // Background track
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(activeFraction)
-                    .fillMaxHeight()
-                    .background(VaultPrimary),
-            )
-        }
-        if (showThumb || isScrubbing || localDragging) {
-            val thumbSize = if (isScrubbing || localDragging) 12.dp else 9.dp
-            Row(
-                modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .padding(bottom = 0.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.28f)),
             ) {
-                if (activeFraction > 0f) {
-                    Spacer(modifier = Modifier.weight(activeFraction.coerceAtLeast(0.001f)))
-                }
+                // Active played fill
                 Box(
                     modifier = Modifier
-                        .size(thumbSize)
-                        .background(VaultPrimary, CircleShape),
+                        .fillMaxWidth(activeFraction)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(VaultPrimary),
                 )
-                if (activeFraction < 1f) {
-                    Spacer(modifier = Modifier.weight((1f - activeFraction).coerceAtLeast(0.001f)))
+            }
+
+            // Vertically centered thumb dot with halo ring positioned accurately in px
+            if (thumbVisible) {
+                val thumbPx = with(density) { thumbSize.toPx() }
+                val haloSize = thumbSize + if (activeScrub) 8.dp else 4.dp
+                val haloPx = with(density) { haloSize.toPx() }
+                val centerX = (barWidthPx * activeFraction).coerceIn(thumbPx / 2f, (barWidthPx - thumbPx / 2f).coerceAtLeast(thumbPx / 2f))
+                val haloOffsetX = (centerX - haloPx / 2f).roundToInt()
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(haloOffsetX, 0) }
+                        .size(haloSize)
+                        .background(VaultPrimary.copy(alpha = if (activeScrub) 0.32f else 0.16f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(thumbSize)
+                            .background(VaultPrimary, CircleShape),
+                    )
                 }
             }
         }

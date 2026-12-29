@@ -52,7 +52,23 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.6.2)
+## Version History (v1.0 → v1.6.2.1)
+
+### v1.6.2.1 (`versionCode = 10`) — Video Continuity Lifecycle Fix, Upgraded Progress Bar & Aligned Markdown Tables
+- **Root-Cause Fix: Seamless Video Playback Continuity:**
+  - **Removed `NavBackStackEntry` `ON_STOP` killers:** In Jetpack Navigation Compose, `LocalLifecycleOwner.current` inside a screen composable is the `NavBackStackEntry`, which emits `ON_STOP` on every push/pop transition. Removed `ON_STOP` `stopAndRelease()` observers from `HomeFeedScreen`, `CommunityDetailScreen`, `SavedScreen`, `PostDetailScreen`, and `FullscreenPlayerScreen` — true app backgrounding remains handled by `ProcessLifecycleOwner` in `LocalVaultApp.kt`.
+  - **Protected playback across fullscreen orientation rotation:** Guarded `LocalVaultApp`'s `onDispose` with `activity?.isChangingConfigurations != true` so rotating into/out of `FullscreenPlayerScreen` keeps the shared `ExoPlayer` alive.
+  - **Guarded off-screen scroll cleanup & `TextureView` handoff:** Feed scroll-off-screen watchers now run only while the destination lifecycle is `STARTED`, removed forced `view.player = null` resets in `FullscreenPlayerScreen`, waited for `tv.isAvailable` before calling `setVideoTextureView`, and verified `controller.player === exitingPlayer` inside `onRelease`.
+- **Upgraded Interactive Video Progress Bar (`HairlineVideoProgressBar`):**
+  - Replaced `Spacer(weight(...))` thumb positioning with pixel-accurate, vertically-centered `offset` positioning and subtle outer halo ring inside a `32.dp` touch hitbox.
+  - Added a **floating live preview timestamp bubble** (`05:12 / 10:00`) clamped cleanly above the thumb while dragging the bar.
+  - Added **45ms live seek throttling** (preventing ExoPlayer stutter on high-bitrate local videos), **haptic feedback ticks** on tap-seek and drag start, and rounded track ends.
+- **Markdown Table Alignment & Parser Fixes (`MarkdownText.kt`):**
+  - **Pixel-aligned columns:** Replaced independent per-row `widthIn` sizing with `rememberTextMeasurer()` calculating a shared exact width per column (clamped `88–220.dp`) across the header and all body rows so vertical borders align straight from top to bottom.
+  - **Column alignments:** Parsed and applied `:---`, `:---:`, and `---:` alignments (`Start`, `Center`, `End`).
+  - **Hardened parser:** Normalized CRLF (`\r\n` / `\r`), supported single-dash separator rows (`| - | - |`), added escape-aware (`\|`) and backtick-aware (`` `x|y` ``) cell splitting, trimmed blank lines around rich blocks, and used inline-only formatting inside cells (with clickable links enabled).
+- **Review Build Setting:** `FLAG_SECURE` remains disabled in `v1.6.2.1` per user request.
+- Room database schema unchanged at **v9** (all existing user data preserved).
 
 ### v1.6.2 (`versionCode = 9`) — Seamless Video Handoff, Interactive Seek Bar, Darker Text Cards, Scroll Retention, Markdown Upgrades & Media Info Sheet
 - **Root-Cause Fix: Seamless Video Playback Continuity (Feed ↔ PostDetail ↔ Back):**
@@ -225,7 +241,7 @@ app/src/main/java/com/localvault/app/
 ```
 Includes unit tests for:
 - `FormatUtilsTest` (4 tests — duration, relative time, formatting, hash/UUID filename filtering)
-- `MarkdownParserTest` (7 tests — headings, bold/italic/strikethrough/code, nested formatting, `---` dividers, inline titles, lists, checklists, tables, quotes, inline `[text](url)` & bare links, toolbar helpers)
+- `MarkdownParserTest` (8 tests — headings, bold/italic/strikethrough/code, nested formatting, `---` dividers, inline titles, lists, checklists, tables with alignments/CRLF/escaped pipes/inline code, quotes, inline `[text](url)` & bare links, toolbar helpers)
 - `PinCryptoTest` (3 tests — PBKDF2 hashing, verification, validation)
 - `UrlMetadataParserTest` (4 tests — `https://` auto-prepend, domain extraction, safe schemes, shared text parsing)
 

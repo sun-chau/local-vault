@@ -507,14 +507,15 @@ fun InlineVideoPlayerBox(
 
             var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-            // Cleanly claim TextureView surface on handoff (Feed <-> PostDetail <-> Fullscreen)
+            // Cleanly bind TextureView surface once its SurfaceTexture is ready so NavHost crossfades never flash black
             LaunchedEffect(activePlayer, playerViewRef) {
                 val view = playerViewRef ?: return@LaunchedEffect
                 if (view.player !== activePlayer) {
                     view.player = activePlayer
                 }
-                (view.videoSurfaceView as? TextureView)?.let { tv ->
-                    activePlayer?.setVideoTextureView(tv)
+                val tv = view.videoSurfaceView as? TextureView
+                if (tv != null && tv.isAvailable && activePlayer != null) {
+                    activePlayer.setVideoTextureView(tv)
                 }
             }
 
@@ -547,10 +548,11 @@ fun InlineVideoPlayerBox(
                     if (playerViewRef === view) {
                         playerViewRef = null
                     }
-                    // Safely detach only this view's TextureView so a newly entered screen keeps its surface!
+                    // Safely detach only this view's TextureView from its own player so a newly entered screen keeps its surface
+                    val exitingPlayer = view.player as? ExoPlayer
                     val tv = view.videoSurfaceView as? TextureView
-                    if (tv != null) {
-                        runCatching { activePlayer?.clearVideoTextureView(tv) }
+                    if (tv != null && exitingPlayer != null && controller.player === exitingPlayer) {
+                        runCatching { exitingPlayer.clearVideoTextureView(tv) }
                     }
                     view.player = null
                 },
@@ -741,7 +743,7 @@ fun InlineVideoPlayerBox(
                 }
             }
 
-            // Sleek interactive 3.dp hairline progress bar inside 28.dp tap+drag touch hitbox
+            // Sleek interactive 3.dp hairline progress bar inside 32.dp tap+drag touch hitbox
             HairlineVideoProgressBar(
                 progress = progress,
                 isScrubbing = isScrubbing,
@@ -751,6 +753,7 @@ fun InlineVideoPlayerBox(
                 onSeekFinished = { target ->
                     controller.seekTo(target)
                     controller.persistCurrent(completed = false)
+                    controlsVisible = true
                 },
                 onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
                 modifier = Modifier.align(Alignment.BottomCenter),

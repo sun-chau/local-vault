@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -40,8 +41,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.localvault.app.data.storage.UrlMetadataParser
@@ -54,10 +58,16 @@ import com.localvault.app.ui.theme.VaultSurfaceVariant
 import com.localvault.app.ui.theme.VaultTextMuted
 import com.localvault.app.ui.theme.VaultTextSecondary
 
+enum class TableColumnAlign { START, CENTER, END }
+
 sealed class MarkdownBlock {
     data class TextBlock(val raw: String) : MarkdownBlock()
     data class QuoteBlock(val raw: String) : MarkdownBlock()
-    data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    data class TableBlock(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<TableColumnAlign> = List(headers.size) { TableColumnAlign.START },
+    ) : MarkdownBlock()
     data object DividerBlock : MarkdownBlock()
 }
 
@@ -71,21 +81,25 @@ object MarkdownFormatter {
     private val CHECKLIST_CHECKED = Regex("""^(\s*)[-*]\s+\[[xX]]\s+(.*)$""")
     private val NUMBERED_LIST = Regex("""^(\s*)(\d+)\.\s+(.*)$""")
     private val BULLET_LIST = Regex("""^(\s*)[-*]\s+(.*)$""")
-    private val TABLE_SEPARATOR = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$""")
+    private val TABLE_SEPARATOR = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$""")
 
     private val BARE_URL_REGEX = Regex("""^https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
     private val MD_LINK_REGEX = Regex("""^\[([^\]\n]+)]\((https?://[^)\s]+)\)""", RegexOption.IGNORE_CASE)
     private val TRAILING_URL_PUNCT = setOf('.', ',', ';', ':', ')', ']', '!', '?')
 
     fun parseBlocks(rawText: String): List<MarkdownBlock> {
-        val lines = rawText.split('\n')
+        val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n')
         val blocks = mutableListOf<MarkdownBlock>()
         val textBuffer = mutableListOf<String>()
         val quoteBuffer = mutableListOf<String>()
 
         fun flushText() {
             if (textBuffer.isNotEmpty()) {
-                blocks.add(MarkdownBlock.TextBlock(textBuffer.joinToString("\n")))
+                val joined = textBuffer.joinToString("\n").trim('\n')
+                if (joined.isNotEmpty()) {
+                    blocks.add(MarkdownBlock.TextBlock(joined))
+                }
                 textBuffer.clear()
             }
         }
@@ -105,9 +119,18 @@ object MarkdownFormatter {
             // Detect pipe-delimited Markdown table: header row + separator row
             if (line.contains('|') && nextLine != null && TABLE_SEPARATOR.matches(nextLine)) {
                 val headers = parseTableCells(line)
+                val sepCells = parseTableCells(nextLine)
                 if (headers.size >= 2) {
                     flushText()
                     flushQuote()
+                    val alignments = List(headers.size) { idx ->
+                        val spec = sepCells.getOrElse(idx) { "" }.trim()
+                        when {
+                            spec.startsWith(':') && spec.endsWith(':') -> TableColumnAlign.CENTER
+                            spec.endsWith(':') -> TableColumnAlign.END
+                            else -> TableColumnAlign.START
+                        }
+                    }
                     val rows = mutableListOf<List<String>>()
                     i += 2
                     while (i < lines.size) {
@@ -115,13 +138,12 @@ object MarkdownFormatter {
                         if (rowLine.isBlank() || !rowLine.contains('|')) break
                         val cells = parseTableCells(rowLine)
                         if (cells.isNotEmpty()) {
-                            // Normalize cell count to match header columns
                             val padded = List(headers.size) { idx -> cells.getOrElse(idx) { "" } }
                             rows.add(padded)
                         }
                         i++
                     }
-                    blocks.add(MarkdownBlock.TableBlock(headers = headers, rows = rows))
+                    blocks.add(MarkdownBlock.TableBlock(headers = headers, rows = rows, alignments = alignments))
                     continue
                 }
             }
@@ -151,11 +173,41 @@ object MarkdownFormatter {
         return blocks
     }
 
-    private fun parseTableCells(line: String): List<String> {
+    /** Splits a Markdown table row on unescaped pipes outside inline backticks. */
+    fun parseTableCells(line: String): List<String> {
         var trimmed = line.trim()
         if (trimmed.startsWith('|')) trimmed = trimmed.substring(1)
-        if (trimmed.endsWith('|')) trimmed = trimmed.substring(0, trimmed.length - 1)
-        return trimmed.split('|').map { it.trim() }
+        if (trimmed.endsWith('|') && !trimmed.endsWith("\\|")) {
+            trimmed = trimmed.substring(0, trimmed.length - 1)
+        }
+        val cells = mutableListOf<String>()
+        val current = StringBuilder()
+        var inCode = false
+        var i = 0
+        while (i < trimmed.length) {
+            val ch = trimmed[i]
+            if (ch == '\\' && i + 1 < trimmed.length && trimmed[i + 1] == '|') {
+                current.append('|')
+                i += 2
+                continue
+            }
+            if (ch == '`') {
+                inCode = !inCode
+                current.append(ch)
+                i++
+                continue
+            }
+            if (ch == '|' && !inCode) {
+                cells.add(current.toString().trim())
+                current.clear()
+                i++
+                continue
+            }
+            current.append(ch)
+            i++
+        }
+        cells.add(current.toString().trim())
+        return cells
     }
 
     /**
@@ -171,7 +223,7 @@ object MarkdownFormatter {
         checkedColor: Color = VaultGreen,
         onUrlClick: ((String) -> Unit)? = null,
     ): AnnotatedString = buildAnnotatedString {
-        val lines = rawText.split('\n')
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         lines.forEachIndexed { lineIndex, line ->
             val h3Match = HEADING_3.matchEntire(line)
             val h2Match = HEADING_2.matchEntire(line)
@@ -270,19 +322,21 @@ object MarkdownFormatter {
     }
 
     /**
-     * Parses only inline Markdown (**bold**, *italic*, ~~strikethrough~~, `code`) for titles
-     * without block headings, lists, or links.
+     * Parses only inline Markdown (**bold**, *italic*, ~~strikethrough~~, `code`, and optional links)
+     * without block headings, lists, or quotes.
      */
     fun toInlineAnnotatedString(
         rawText: String,
         codeBackground: Color = VaultSurfaceHighest,
+        allowLinks: Boolean = false,
+        onUrlClick: ((String) -> Unit)? = null,
     ): AnnotatedString = buildAnnotatedString {
         appendInlineTokens(
-            text = rawText,
+            text = rawText.replace("\r\n", "\n").replace('\r', '\n'),
             linkColor = VaultPrimary,
             codeBackground = codeBackground,
-            onUrlClick = null,
-            allowLinks = false,
+            onUrlClick = onUrlClick,
+            allowLinks = allowLinks,
         )
     }
 
@@ -582,6 +636,7 @@ fun MarkdownText(
                         MarkdownTableView(
                             headers = block.headers,
                             rows = block.rows,
+                            alignments = block.alignments,
                             textStyle = resolvedStyle,
                             onUrlClick = openUrl,
                         )
@@ -637,9 +692,60 @@ fun MarkdownTitleText(
 private fun MarkdownTableView(
     headers: List<String>,
     rows: List<List<String>>,
+    alignments: List<TableColumnAlign>,
     textStyle: TextStyle,
     onUrlClick: (String) -> Unit,
 ) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val headerStyle = remember(textStyle) { textStyle.copy(fontWeight = FontWeight.Bold) }
+
+    val parsedHeaders = remember(headers) {
+        headers.map {
+            MarkdownFormatter.toInlineAnnotatedString(it, allowLinks = true, onUrlClick = onUrlClick)
+        }
+    }
+    val parsedRows = remember(rows) {
+        rows.map { row ->
+            row.map { cell ->
+                MarkdownFormatter.toInlineAnnotatedString(cell, allowLinks = true, onUrlClick = onUrlClick)
+            }
+        }
+    }
+
+    // Measure unified per-column widths across header AND every body row so vertical dividers align pixel-perfectly
+    val columnWidths = remember(parsedHeaders, parsedRows, headerStyle, textStyle, density) {
+        val minPx = with(density) { 88.dp.toPx() }
+        val maxPx = with(density) { 220.dp.toPx() }
+        val horizontalPaddingPx = with(density) { 22.dp.toPx() }
+        val colCount = parsedHeaders.size
+        List(colCount) { colIdx ->
+            val headerMeasured = textMeasurer.measure(
+                text = parsedHeaders[colIdx],
+                style = headerStyle,
+                constraints = Constraints(maxWidth = (maxPx - horizontalPaddingPx).toInt().coerceAtLeast(1)),
+                maxLines = 1,
+                softWrap = false,
+            ).size.width.toFloat()
+            val bodyMax = parsedRows.maxOfOrNull { row ->
+                val cell = row.getOrNull(colIdx) ?: AnnotatedString("")
+                textMeasurer.measure(
+                    text = cell,
+                    style = textStyle,
+                    constraints = Constraints(maxWidth = (maxPx - horizontalPaddingPx).toInt().coerceAtLeast(1)),
+                    maxLines = 1,
+                    softWrap = false,
+                ).size.width.toFloat()
+            } ?: 0f
+            val targetPx = (maxOf(headerMeasured, bodyMax) + horizontalPaddingPx).coerceIn(minPx, maxPx)
+            with(density) { targetPx.toDp() }
+        }
+    }
+
+    val totalWidth = remember(columnWidths) {
+        columnWidths.fold(0.dp) { acc, w -> acc + w } + (columnWidths.size - 1).coerceAtLeast(0).dp
+    }
+
     Surface(
         color = VaultSurface,
         shape = RoundedCornerShape(8.dp),
@@ -647,45 +753,54 @@ private fun MarkdownTableView(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            Column(modifier = Modifier.width(totalWidth)) {
                 // Header row
                 Row(
                     modifier = Modifier
+                        .width(totalWidth)
                         .height(IntrinsicSize.Min)
                         .background(VaultSurfaceVariant),
                 ) {
-                    headers.forEachIndexed { colIndex, header ->
+                    parsedHeaders.forEachIndexed { colIndex, cellAnnotated ->
                         if (colIndex > 0) {
                             VerticalDivider(color = VaultBorder, thickness = 1.dp)
                         }
-                        val cellAnnotated = remember(header) {
-                            MarkdownFormatter.toAnnotatedString(header, onUrlClick = onUrlClick)
+                        val align = when (alignments.getOrElse(colIndex) { TableColumnAlign.START }) {
+                            TableColumnAlign.CENTER -> TextAlign.Center
+                            TableColumnAlign.END -> TextAlign.End
+                            TableColumnAlign.START -> TextAlign.Start
                         }
                         Text(
                             text = cellAnnotated,
-                            style = textStyle.copy(fontWeight = FontWeight.Bold),
+                            style = headerStyle.copy(textAlign = align),
                             modifier = Modifier
-                                .widthIn(min = 88.dp, max = 220.dp)
+                                .width(columnWidths[colIndex])
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
                 }
 
-                rows.forEach { row ->
+                parsedRows.forEach { row ->
                     HorizontalDivider(color = VaultBorder, thickness = 1.dp)
-                    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                        row.forEachIndexed { colIndex, cell ->
+                    Row(
+                        modifier = Modifier
+                            .width(totalWidth)
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        row.forEachIndexed { colIndex, cellAnnotated ->
                             if (colIndex > 0) {
                                 VerticalDivider(color = VaultBorder, thickness = 1.dp)
                             }
-                            val cellAnnotated = remember(cell) {
-                                MarkdownFormatter.toAnnotatedString(cell, onUrlClick = onUrlClick)
+                            val align = when (alignments.getOrElse(colIndex) { TableColumnAlign.START }) {
+                                TableColumnAlign.CENTER -> TextAlign.Center
+                                TableColumnAlign.END -> TextAlign.End
+                                TableColumnAlign.START -> TextAlign.Start
                             }
                             Text(
                                 text = cellAnnotated,
-                                style = textStyle,
+                                style = textStyle.copy(textAlign = align),
                                 modifier = Modifier
-                                    .widthIn(min = 88.dp, max = 220.dp)
+                                    .width(columnWidths[colIndex])
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }

@@ -1,5 +1,6 @@
 package com.localvault.app.ui.navigation
 
+import android.app.Activity
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,6 +139,8 @@ private fun <T : ViewModel> simpleFactory(creator: () -> T): ViewModelProvider.F
 
 @Composable
 fun LocalVaultApp(appContainer: AppContainer) {
+    val context = LocalContext.current
+    val activity = context as? Activity
     val navController = rememberNavController()
     val mediaExporter = rememberMediaExporter(appContainer.vaultRepository)
     val isDecoyMode by appContainer.appLockManager.isDecoyMode.collectAsState()
@@ -191,7 +195,9 @@ fun LocalVaultApp(appContainer: AppContainer) {
         onDispose {
             navController.removeOnDestinationChangedListener(navListener)
             ProcessLifecycleOwner.get().lifecycle.removeObserver(processObserver)
-            ActivePlaybackRegistry.stopAll()
+            if (activity?.isChangingConfigurations != true) {
+                ActivePlaybackRegistry.stopAll()
+            }
         }
     }
 

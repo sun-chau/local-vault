@@ -156,4 +156,25 @@ class MarkdownParserTest {
         assertTrue(title.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
         assertTrue(title.spanStyles.any { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace })
     }
+
+    @Test
+    fun `parses tables with alignments single dashes crlf escaped pipes and inline code`() {
+        val raw = "Intro\r\n\r\n| Left | Center | Right |\r\n| :- | :-: | -: |\r\n| A\\|B | `x|y` | 42 |\r\n\r\nOutro"
+        val blocks = MarkdownFormatter.parseBlocks(raw)
+        assertEquals(3, blocks.size)
+        assertEquals("Intro", (blocks[0] as MarkdownBlock.TextBlock).raw)
+        assertEquals("Outro", (blocks[2] as MarkdownBlock.TextBlock).raw)
+
+        val table = blocks[1] as MarkdownBlock.TableBlock
+        assertEquals(listOf("Left", "Center", "Right"), table.headers)
+        assertEquals(
+            listOf(
+                com.localvault.app.ui.components.TableColumnAlign.START,
+                com.localvault.app.ui.components.TableColumnAlign.CENTER,
+                com.localvault.app.ui.components.TableColumnAlign.END,
+            ),
+            table.alignments,
+        )
+        assertEquals(listOf(listOf("A|B", "`x|y`", "42")), table.rows)
+    }
 }
