@@ -210,12 +210,23 @@ fun LocalVaultApp(appContainer: AppContainer) {
             }
         } else {
             ActivePlaybackRegistry.stopAll()
-            navController.navigate(tab.route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+            if (tab == BottomTab.HOME) {
+                // Always pop directly back to Home without saving/restoring child routes (e.g. community/{id}) on top of it
+                val popped = navController.popBackStack(BottomTab.HOME.route, inclusive = false)
+                if (!popped) {
+                    navController.navigate(BottomTab.HOME.route) {
+                        popUpTo(navController.graph.id) { inclusive = true }
+                        launchSingleTop = true
+                    }
                 }
-                launchSingleTop = true
-                restoreState = true
+            } else {
+                navController.navigate(tab.route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
             }
         }
     }

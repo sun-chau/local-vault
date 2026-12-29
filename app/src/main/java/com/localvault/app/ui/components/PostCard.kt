@@ -55,12 +55,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
@@ -424,14 +433,19 @@ fun PostCard(
                                 .animateContentSize()
                                 .clickable { textExpanded = !textExpanded },
                         ) {
-                            MarkdownText(
-                                text = post.bodyText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = VaultTextSecondary,
-                                maxLines = if (textExpanded) Int.MAX_VALUE else 8,
-                                overflow = TextOverflow.Ellipsis,
+                            CollapsibleTextContainer(
+                                expanded = textExpanded,
+                                maxCollapsedHeight = 160.dp,
+                                fadeColor = VaultTextBoxBackground,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            )
+                            ) {
+                                MarkdownText(
+                                    text = post.bodyText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VaultTextSecondary,
+                                    maxLines = Int.MAX_VALUE,
+                                )
+                            }
                         }
                     }
                 }
@@ -602,6 +616,56 @@ fun PostCard(
             thickness = 1.dp,
             color = VaultSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Caps multi-block Markdown (including tables, quotes, and `---` dividers) to a consistent
+ * ~8-line height when collapsed, with a smooth bottom fade gradient ONLY when content overflows.
+ */
+@Composable
+private fun CollapsibleTextContainer(
+    expanded: Boolean,
+    maxCollapsedHeight: Dp,
+    fadeColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val maxCollapsedPx = with(density) { maxCollapsedHeight.roundToPx() }
+    val fadeHeightPx = with(density) { 40.dp.toPx() }
+    val overflowHolder = remember { object { var overflowing = false } }
+
+    Layout(
+        content = content,
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .drawWithContent {
+                drawContent()
+                if (!expanded && overflowHolder.overflowing) {
+                    val topY = (size.height - fadeHeightPx).coerceAtLeast(0f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, fadeColor),
+                            startY = topY,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(0f, topY),
+                        size = Size(size.width, size.height - topY),
+                    )
+                }
+            },
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val fullHeight = placeables.maxOfOrNull { it.height } ?: 0
+        val overflowing = fullHeight > maxCollapsedPx
+        overflowHolder.overflowing = overflowing
+        val layoutHeight = if (!expanded && overflowing) maxCollapsedPx else fullHeight
+        layout(constraints.maxWidth, layoutHeight) {
+            placeables.forEach { it.placeRelative(0, 0) }
+        }
     }
 }
 

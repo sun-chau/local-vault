@@ -52,7 +52,13 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.6.2.1)
+## Version History (v1.0 → v1.6.2.2)
+
+### v1.6.2.2 (`versionCode = 11`) — Home Tab Pop Fix & Consistent `TEXT` Post Collapse
+- **Fixed Home Tab Stuck on Community Page (Opened via Post Pill):** When opening a community directly from a post's `r/Community` pill on **Home** (`[home, community/{id}]`), tapping **Home** called `navigate("home") { popUpTo(startDestination) { saveState = true }; restoreState = true }`, which saved `community/{id}` under the `home` key and immediately restored it back on top. Updated `LocalVaultApp.kt` so tapping **Home** calls `popBackStack("home", inclusive = false)` directly (with root fallback), always returning cleanly to the Home feed.
+- **Fixed Collapsed `TEXT` Post Height Cap (`PostCard`):** Replaced per-block `maxLines = 8` (which expanded to 20+ lines whenever a post contained `---` dividers, quotes, or Markdown tables) with a `CollapsibleTextContainer` capped uniformly at `160.dp` (~8 lines) with a bottom fade gradient into `#090B0E` shown only when content actually overflows. Tapping anywhere inside the container smoothly expands/collapses the full formatted content.
+- **Review Build Setting:** `FLAG_SECURE` remains disabled in `v1.6.2.2` per user request.
+- Room database schema unchanged at **v9** (all existing user data preserved).
 
 ### v1.6.2.1 (`versionCode = 10`) — Video Continuity Lifecycle Fix, Upgraded Progress Bar & Aligned Markdown Tables
 - **Root-Cause Fix: Seamless Video Playback Continuity:**
