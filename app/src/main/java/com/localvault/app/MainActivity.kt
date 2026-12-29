@@ -32,7 +32,8 @@ class MainActivity : FragmentActivity() {
         val appContainer = (application as LocalVaultApplication).appContainer
 
         setContent {
-            LocalVaultTheme {
+            val themePreset by appContainer.themePreset.collectAsState()
+            LocalVaultTheme(preset = themePreset) {
                 val lockState by appContainer.appLockManager.lockState.collectAsState()
                 Box(
                     modifier = Modifier

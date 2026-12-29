@@ -50,8 +50,10 @@ data class StorageUsageStats(
     val thumbCount: Int,
     val avatarBytes: Long = 0L,
     val avatarCount: Int = 0,
+    val bannerBytes: Long = 0L,
+    val bannerCount: Int = 0,
 ) {
-    val totalBytes: Long get() = videoBytes + imageBytes + thumbBytes + avatarBytes
+    val totalBytes: Long get() = videoBytes + imageBytes + thumbBytes + avatarBytes + bannerBytes
 }
 
 data class OrphanCleanupResult(
@@ -68,6 +70,7 @@ class MediaStorageManager(
     val imagesDir: File get() = File(filesRoot, IMAGES_DIR_NAME)
     val thumbsDir: File get() = File(filesRoot, THUMBS_DIR_NAME)
     val avatarsDir: File get() = File(filesRoot, AVATARS_DIR_NAME)
+    val bannersDir: File get() = File(filesRoot, BANNERS_DIR_NAME)
     val tempBackupDir: File get() = File(filesRoot, TEMP_BACKUP_DIR_NAME)
 
     init {
@@ -75,7 +78,7 @@ class MediaStorageManager(
     }
 
     fun ensureDirectories() {
-        listOf(videosDir, imagesDir, thumbsDir, avatarsDir).forEach { dir ->
+        listOf(videosDir, imagesDir, thumbsDir, avatarsDir, bannersDir).forEach { dir ->
             if (!dir.exists()) {
                 dir.mkdirs()
             }
@@ -167,6 +170,23 @@ class MediaStorageManager(
             relativeAvatarPath
         } catch (error: Exception) {
             runCatching { if (destAvatar.exists()) destAvatar.delete() }
+            throw error
+        }
+    }
+
+    suspend fun importBanner(sourceUri: Uri): String = withContext(Dispatchers.IO) {
+        ensureDirectories()
+        val displayName = queryDisplayName(sourceUri)
+        val mimeType = resolveMimeType(sourceUri, displayName, fallback = "image/jpeg")
+        val extension = resolveExtension(displayName, mimeType, fallback = "jpg")
+        val uuid = UUID.randomUUID().toString()
+        val relativeBannerPath = "$BANNERS_DIR_NAME/$uuid.$extension"
+        val destBanner = File(filesRoot, relativeBannerPath)
+        try {
+            copyUriToFile(sourceUri, destBanner)
+            relativeBannerPath
+        } catch (error: Exception) {
+            runCatching { if (destBanner.exists()) destBanner.delete() }
             throw error
         }
     }
@@ -268,6 +288,7 @@ class MediaStorageManager(
         val imageFiles = imagesDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val thumbFiles = thumbsDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         val avatarFiles = avatarsDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
+        val bannerFiles = bannersDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }.orEmpty()
         StorageUsageStats(
             videoBytes = videoFiles.sumOf { it.length() },
             videoCount = videoFiles.size,
@@ -277,6 +298,8 @@ class MediaStorageManager(
             thumbCount = thumbFiles.size,
             avatarBytes = avatarFiles.sumOf { it.length() },
             avatarCount = avatarFiles.size,
+            bannerBytes = bannerFiles.sumOf { it.length() },
+            bannerCount = bannerFiles.size,
         )
     }
 
@@ -294,6 +317,7 @@ class MediaStorageManager(
                 IMAGES_DIR_NAME to imagesDir,
                 THUMBS_DIR_NAME to thumbsDir,
                 AVATARS_DIR_NAME to avatarsDir,
+                BANNERS_DIR_NAME to bannersDir,
             ).forEach { (prefix, dir) ->
                 dir.listFiles()
                     ?.filter { it.isFile && it.name != ".nomedia" }
@@ -539,6 +563,7 @@ class MediaStorageManager(
         const val IMAGES_DIR_NAME = "vault_images"
         const val THUMBS_DIR_NAME = "vault_thumbs"
         const val AVATARS_DIR_NAME = "vault_avatars"
+        const val BANNERS_DIR_NAME = "vault_banners"
         const val TEMP_BACKUP_DIR_NAME = "temp_backup"
         private const val DEFAULT_COPY_BUFFER_BYTES = 64 * 1024
     }

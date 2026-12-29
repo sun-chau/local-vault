@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -50,10 +54,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -473,12 +480,14 @@ fun PostCard(
                         icon = if (post.isWatched) Icons.Rounded.CheckCircle else Icons.Outlined.CheckCircle,
                         label = if (post.isWatched) "Watched" else "Watch",
                         tint = if (post.isWatched) VaultGreen else VaultTextSecondary,
+                        activeState = post.isWatched,
                         onClick = onToggleWatched,
                     )
                     CompactActionChip(
                         icon = if (post.isBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                         label = if (post.isBookmarked) "Saved" else "Save",
                         tint = if (post.isBookmarked) VaultAmber else VaultTextSecondary,
+                        activeState = post.isBookmarked,
                         onClick = onToggleBookmarked,
                     )
                     CompactActionChip(
@@ -697,34 +706,372 @@ private fun CollapsibleTextContainer(
     }
 }
 
+/**
+ * Compact Classic horizontal feed row: left column with tinted community pill, title, flair,
+ * and actions; right side with a crisp 72.dp rounded thumbnail or type icon for rapid scanning.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun CompactClassicPostRow(
+    post: PostCardItem,
+    thumbnailFile: File?,
+    mediaItems: List<PostMediaEntity>,
+    resolveMediaFile: (String?) -> File?,
+    onOpenDetail: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onToggleBookmarked: () -> Unit,
+    onTogglePinned: (() -> Unit)? = null,
+    onResetThumbnail: (() -> Unit)? = null,
+    onMoveToCommunity: (() -> Unit)? = null,
+    onShowMediaInfo: (() -> Unit)? = null,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onCommunityClick: (() -> Unit)? = null,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val communityAvatarFile = remember(post.communityAvatarPath) {
+        resolveMediaFile(post.communityAvatarPath)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (selectionMode && isSelected) VaultPrimary.copy(alpha = 0.09f) else VaultBackground)
+            .combinedClickable(
+                onClick = onOpenDetail,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onOpenDetail() },
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    CommunityPill(
+                        name = post.communityName,
+                        accentColorHex = post.communityColorHex,
+                        avatarFile = communityAvatarFile,
+                        onClick = if (selectionMode) onOpenDetail else onCommunityClick,
+                    )
+                    if (!post.flairLabel.isNullOrBlank()) {
+                        Text(" • ", style = MaterialTheme.typography.labelSmall, color = VaultTextMuted)
+                        FlairChip(
+                            label = post.flairLabel,
+                            colorHex = post.flairColorHex ?: "#5E9EFF",
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    Text(
+                        text = " • ${FormatUtils.formatRelativeTime(post.createdAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VaultTextMuted,
+                        maxLines = 1,
+                    )
+                    if (post.isPinned) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = VaultGreen,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+
+                val displayTitle = when {
+                    post.title.isNotBlank() -> post.title
+                    post.postType == PostType.IMAGE && mediaItems.size > 1 -> "Gallery (${mediaItems.size})"
+                    post.postType == PostType.LINK -> post.domainBadge ?: post.url.orEmpty()
+                    else -> post.bodyText?.lineSequence()?.firstOrNull().orEmpty().ifBlank { "Untitled post" }
+                }
+                MarkdownTitleText(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (post.isWatched) VaultTextSecondary else VaultTextPrimary,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        CompactActionChip(
+                            icon = if (post.isWatched) Icons.Rounded.CheckCircle else Icons.Outlined.CheckCircle,
+                            label = if (post.isWatched) "Watched" else "Watch",
+                            tint = if (post.isWatched) VaultGreen else VaultTextSecondary,
+                            activeState = post.isWatched,
+                            onClick = onToggleWatched,
+                        )
+                        CompactActionChip(
+                            icon = if (post.isBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                            label = "",
+                            tint = if (post.isBookmarked) VaultAmber else VaultTextSecondary,
+                            activeState = post.isBookmarked,
+                            onClick = onToggleBookmarked,
+                        )
+                        CompactActionChip(
+                            icon = Icons.Outlined.ChatBubbleOutline,
+                            label = "${post.noteCount}",
+                            tint = VaultTextSecondary,
+                            onClick = onOpenDetail,
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Post options",
+                                tint = VaultTextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            if (onTogglePinned != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (post.isPinned) "Unpin" else "Pin to Top") },
+                                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onTogglePinned()
+                                    },
+                                )
+                            }
+                            if (post.postType == PostType.VIDEO && onResetThumbnail != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Reset Thumbnail") },
+                                    leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onResetThumbnail()
+                                    },
+                                )
+                            }
+                            if (onMoveToCommunity != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to Community") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onMoveToCommunity()
+                                    },
+                                )
+                            }
+                            if (onShowMediaInfo != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Media Info") },
+                                    leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShowMediaInfo()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Edit") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEdit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = VaultError) },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = VaultError, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right-side 72.dp rounded thumbnail / type icon
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VaultSurfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (post.postType) {
+                    PostType.VIDEO -> {
+                        LocalThumbnailImage(
+                            file = thumbnailFile,
+                            contentDescription = post.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(72.dp),
+                        )
+                        if (post.videoDurationMs > 0L) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp),
+                            ) {
+                                Text(
+                                    text = FormatUtils.formatDuration(post.videoDurationMs),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    PostType.IMAGE -> {
+                        val firstMedia = mediaItems.firstOrNull()
+                        val imgFile = remember(firstMedia?.relativePath, post.localImagePath) {
+                            resolveMediaFile(firstMedia?.relativePath ?: post.localImagePath)
+                        }
+                        VaultMediaImage(
+                            file = imgFile,
+                            mimeType = firstMedia?.mimeType ?: post.mimeType,
+                            contentDescription = post.title,
+                            contentScale = ContentScale.Crop,
+                            showGifBadge = false,
+                            modifier = Modifier.size(72.dp),
+                        )
+                        if (mediaItems.size > 1) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp),
+                            ) {
+                                Text(
+                                    text = "1/${mediaItems.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    PostType.LINK -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = "Link",
+                            tint = VaultPrimary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+
+                    PostType.TEXT -> {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Article,
+                            contentDescription = "Text",
+                            tint = VaultTextSecondary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = VaultSurfaceVariant)
+    }
+}
+
 @Composable
 private fun CompactActionChip(
     icon: ImageVector,
     label: String,
     tint: Color,
+    activeState: Boolean? = null,
     onClick: () -> Unit,
 ) {
+    var pulse by remember { mutableStateOf(false) }
+    var lastState by remember { mutableStateOf(activeState) }
+    LaunchedEffect(activeState) {
+        if (activeState != null && lastState != null && activeState != lastState) {
+            pulse = true
+            delay(130L)
+            pulse = false
+        }
+        lastState = activeState
+    }
+    val scale by animateFloatAsState(
+        targetValue = if (pulse) 1.24f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "actionScale",
+    )
+
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = label.ifBlank { null },
             tint = tint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                },
         )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                color = tint,
-                fontWeight = FontWeight.Medium,
-            ),
-            maxLines = 1,
-        )
+        if (label.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = tint,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
     }
 }

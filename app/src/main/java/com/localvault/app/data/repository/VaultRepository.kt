@@ -6,6 +6,7 @@ import com.localvault.app.data.local.db.CommunitySortOrder
 import com.localvault.app.data.local.db.CommunityStorageItem
 import com.localvault.app.data.local.db.CommunityWithStats
 import com.localvault.app.data.local.db.DuplicatePostMatch
+import com.localvault.app.data.local.db.FeedDensity
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.LargeFileItem
 import com.localvault.app.data.local.db.LinkDraftInput
@@ -308,10 +309,12 @@ class VaultRepository(
         accentColorHex: String,
         isDecoyVisible: Boolean = isDecoy,
         avatarUri: Uri? = null,
+        bannerUri: Uri? = null,
     ): Long = withContext(Dispatchers.IO) {
         val cleanName = FormatUtils.normalizeCommunityRawName(rawName)
         require(cleanName.isNotBlank()) { "Community name cannot be empty." }
         val avatarPath = avatarUri?.let { mediaStorage.importAvatar(it) }
+        val bannerPath = bannerUri?.let { mediaStorage.importBanner(it) }
         val id = try {
             db.communityDao().insert(
                 CommunityEntity(
@@ -319,11 +322,13 @@ class VaultRepository(
                     description = description.trim(),
                     accentColorHex = accentColorHex,
                     avatarPath = avatarPath,
+                    bannerPath = bannerPath,
                     isDecoyVisible = if (isDecoy) true else isDecoyVisible,
                 ),
             )
         } catch (error: Exception) {
             if (avatarPath != null) mediaStorage.deleteRelativeFiles(avatarPath)
+            if (bannerPath != null) mediaStorage.deleteRelativeFiles(bannerPath)
             throw error
         }
         securePreferences.lastUsedCommunityId = id
@@ -338,6 +343,8 @@ class VaultRepository(
         isDecoyVisible: Boolean,
         avatarUri: Uri? = null,
         removeAvatar: Boolean = false,
+        bannerUri: Uri? = null,
+        removeBanner: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         val cleanName = FormatUtils.normalizeCommunityRawName(rawName)
         require(cleanName.isNotBlank()) { "Community name cannot be empty." }
@@ -347,6 +354,12 @@ class VaultRepository(
             removeAvatar -> null
             else -> oldAvatarPath
         }
+        val oldBannerPath = community.bannerPath
+        val newBannerPath = when {
+            bannerUri != null -> mediaStorage.importBanner(bannerUri)
+            removeBanner -> null
+            else -> oldBannerPath
+        }
         try {
             db.communityDao().update(
                 community.copy(
@@ -354,6 +367,7 @@ class VaultRepository(
                     description = description.trim(),
                     accentColorHex = accentColorHex,
                     avatarPath = newAvatarPath,
+                    bannerPath = newBannerPath,
                     isDecoyVisible = if (isDecoy) community.isDecoyVisible else isDecoyVisible,
                 ),
             )
@@ -361,10 +375,16 @@ class VaultRepository(
             if (avatarUri != null && newAvatarPath != null) {
                 mediaStorage.deleteRelativeFiles(newAvatarPath)
             }
+            if (bannerUri != null && newBannerPath != null) {
+                mediaStorage.deleteRelativeFiles(newBannerPath)
+            }
             throw error
         }
         if (oldAvatarPath != null && oldAvatarPath != newAvatarPath) {
             mediaStorage.deleteRelativeFiles(oldAvatarPath)
+        }
+        if (oldBannerPath != null && oldBannerPath != newBannerPath) {
+            mediaStorage.deleteRelativeFiles(oldBannerPath)
         }
     }
 
@@ -376,12 +396,17 @@ class VaultRepository(
         runCatching {
             val total = db.communityDao().count()
             require(total > 1) { "You must keep at least one community." }
-            val communityAvatar = db.communityDao().getById(communityId)?.avatarPath
+            val existingCommunity = db.communityDao().getById(communityId)
+            val communityAvatar = existingCommunity?.avatarPath
+            val communityBanner = existingCommunity?.bannerPath
             val mediaPaths = db.postDao().getMediaPathsByCommunityId(communityId)
             val galleryPaths = db.postMediaDao().getRelativePathsByCommunityId(communityId)
             db.communityDao().deleteById(communityId)
             if (communityAvatar != null) {
                 mediaStorage.deleteRelativeFiles(communityAvatar)
+            }
+            if (communityBanner != null) {
+                mediaStorage.deleteRelativeFiles(communityBanner)
             }
             mediaPaths.forEach { paths ->
                 mediaStorage.deleteRelativeFiles(
@@ -1129,6 +1154,14 @@ class VaultRepository(
         securePreferences.communitySortOrderName = order.name
     }
 
+    fun getFeedDensity(): FeedDensity = runCatching {
+        FeedDensity.valueOf(securePreferences.feedDensityName)
+    }.getOrDefault(FeedDensity.CARD)
+
+    fun setFeedDensity(density: FeedDensity) {
+        securePreferences.feedDensityName = density.name
+    }
+
     suspend fun purgeExpiredTrashIfEnabled(): Int = withContext(Dispatchers.IO) {
         val days = securePreferences.trashAutoEmptyDays
         if (days <= 0) return@withContext 0
@@ -1292,7 +1325,8 @@ class VaultRepository(
             .flatMap { listOfNotNull(it.localVideoPath, it.localImagePath, it.thumbnailPath) }
         val galleryRefs = db.postMediaDao().getAllRelativePaths()
         val avatarRefs = db.communityDao().getAllAvatarPaths()
-        mediaStorage.cleanupOrphanedFiles((postRefs + galleryRefs + avatarRefs).toSet())
+        val bannerRefs = db.communityDao().getAllBannerPaths()
+        mediaStorage.cleanupOrphanedFiles((postRefs + galleryRefs + avatarRefs + bannerRefs).toSet())
     }
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {

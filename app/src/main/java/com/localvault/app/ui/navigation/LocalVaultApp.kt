@@ -504,8 +504,11 @@ fun LocalVaultApp(appContainer: AppContainer) {
                         )
                     },
                 )
+                val currentThemePreset by appContainer.themePreset.collectAsState()
                 SettingsScreen(
                     viewModel = vm,
+                    themePreset = currentThemePreset,
+                    onSelectThemePreset = { appContainer.setThemePreset(it) },
                     onOpenTrash = { navController.navigate(Routes.TRASH) },
                     onBack = { navController.popBackStack() },
                 )

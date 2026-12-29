@@ -39,6 +39,7 @@ data class CommunityWithStats(
     val description: String,
     val accentColorHex: String,
     val avatarPath: String? = null,
+    val bannerPath: String? = null,
     val isDecoyVisible: Boolean,
     val isPinned: Boolean = false,
     val createdAt: Long,

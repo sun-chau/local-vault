@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.PhonelinkLock
@@ -90,6 +91,7 @@ import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.StorageUsageStats
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.LocalThumbnailCache
+import com.localvault.app.ui.theme.AppThemePreset
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultBorder
 import com.localvault.app.ui.theme.VaultPrimary
@@ -233,6 +235,8 @@ class SettingsViewModel(
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    themePreset: AppThemePreset = AppThemePreset.MIDNIGHT_SLATE,
+    onSelectThemePreset: (AppThemePreset) -> Unit = {},
     onOpenTrash: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -331,6 +335,78 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = VaultTextPrimary,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Appearance / Dark Theme Presets
+            item {
+                SettingsSectionCard(title = "Appearance") {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppThemePreset.entries.forEach { preset ->
+                            val selected = preset == themePreset
+                            Surface(
+                                color = preset.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) VaultPrimary else preset.border,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectThemePreset(preset) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        // Mini swatch preview showing background + card + border
+                                        Surface(
+                                            color = preset.background,
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, preset.border),
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            androidx.compose.foundation.layout.Box(
+                                                modifier = Modifier
+                                                    .padding(4.dp)
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(preset.surface),
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = preset.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = VaultTextPrimary,
+                                            )
+                                            Text(
+                                                text = preset.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VaultTextSecondary,
+                                            )
+                                        }
+                                    }
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { onSelectThemePreset(preset) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

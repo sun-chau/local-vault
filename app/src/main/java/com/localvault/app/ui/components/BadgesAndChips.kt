@@ -64,7 +64,7 @@ fun CommunityPill(
     Row(
         modifier = baseModifier
             .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(999.dp))
             .padding(
                 start = if (avatarFile != null && avatarFile.exists()) 4.dp else 8.dp,
                 end = 8.dp,

@@ -16,6 +16,7 @@ data class CommunityEntity(
     val description: String = "",
     val accentColorHex: String = "#5E9EFF",
     val avatarPath: String? = null,
+    val bannerPath: String? = null,
     val isDecoyVisible: Boolean = false,
     val isPinned: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),

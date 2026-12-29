@@ -1,13 +1,82 @@
 package com.localvault.app.ui.theme
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
-val VaultBackground = Color(0xFF0E1014)
-val VaultTextBoxBackground = Color(0xFF090B0E)
-val VaultSurface = Color(0xFF161920)
-val VaultSurfaceVariant = Color(0xFF20252F)
-val VaultSurfaceHighest = Color(0xFF29303D)
-val VaultBorder = Color(0xFF2B3240)
+enum class AppThemePreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val background: Color,
+    val textBoxBackground: Color,
+    val surface: Color,
+    val surfaceVariant: Color,
+    val surfaceHighest: Color,
+    val border: Color,
+) {
+    MIDNIGHT_SLATE(
+        id = "midnight_slate",
+        label = "Midnight Slate",
+        subtitle = "Default cool dark slate (#0E1014)",
+        background = Color(0xFF0E1014),
+        textBoxBackground = Color(0xFF090B0E),
+        surface = Color(0xFF161920),
+        surfaceVariant = Color(0xFF20252F),
+        surfaceHighest = Color(0xFF29303D),
+        border = Color(0xFF2B3240),
+    ),
+    AMOLED_BLACK(
+        id = "amoled_black",
+        label = "AMOLED Pure Black",
+        subtitle = "True #000000 with hairline borders",
+        background = Color(0xFF000000),
+        textBoxBackground = Color(0xFF08090B),
+        surface = Color(0xFF111214),
+        surfaceVariant = Color(0xFF1A1D22),
+        surfaceHighest = Color(0xFF232730),
+        border = Color(0xFF1F2229),
+    ),
+    WARM_CHARCOAL(
+        id = "warm_charcoal",
+        label = "Warm Charcoal",
+        subtitle = "Easy-on-the-eyes warm dark (#141210)",
+        background = Color(0xFF141210),
+        textBoxBackground = Color(0xFF0D0B09),
+        surface = Color(0xFF1E1B18),
+        surfaceVariant = Color(0xFF27231F),
+        surfaceHighest = Color(0xFF322D28),
+        border = Color(0xFF2E2924),
+    );
+
+    companion object {
+        fun fromId(id: String?): AppThemePreset =
+            entries.firstOrNull { it.id == id } ?: MIDNIGHT_SLATE
+    }
+}
+
+var VaultBackground by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.background)
+    private set
+var VaultTextBoxBackground by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.textBoxBackground)
+    private set
+var VaultSurface by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.surface)
+    private set
+var VaultSurfaceVariant by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.surfaceVariant)
+    private set
+var VaultSurfaceHighest by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.surfaceHighest)
+    private set
+var VaultBorder by mutableStateOf(AppThemePreset.MIDNIGHT_SLATE.border)
+    private set
+
+fun applyVaultThemePreset(preset: AppThemePreset) {
+    VaultBackground = preset.background
+    VaultTextBoxBackground = preset.textBoxBackground
+    VaultSurface = preset.surface
+    VaultSurfaceVariant = preset.surfaceVariant
+    VaultSurfaceHighest = preset.surfaceHighest
+    VaultBorder = preset.border
+}
 
 val VaultPrimary = Color(0xFF5E9EFF)
 val VaultOnPrimary = Color(0xFF061B38)

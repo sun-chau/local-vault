@@ -52,7 +52,22 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.7.0)
+## Version History (v1.0 → v1.8.0)
+
+### v1.8.0 (`versionCode = 13`) — Community Banners, Dark Theme Presets, Classic Density & Micro-Polish
+- **Collapsible Community Banners (`CommunityEntity.bannerPath` & `CommunityDetailScreen`):**
+  - Stored privately under `filesDir/vault_banners/<uuid>.<ext>` (with `.nomedia`), fully included in `.zip` Export, single-community export, Merge/Replace Restore, and orphan file cleanup.
+  - Added banner picker & clear controls inside Create/Edit Community; defaults to a tasteful dark gradient derived from `accentColorHex`.
+  - `CommunityDetailScreen` renders a `120.dp` banner header with a dark bottom scrim behind the circular DP, title, description, and stats, smoothly collapsing into the compact top bar on scroll.
+- **Curated Dark Theme Presets (`AppThemePreset` & `SettingsScreen`):**
+  - Added an **Appearance** selector persisted in `EncryptedSharedPreferences` with live instant switching across the entire app (including `ShareReceiverActivity`):
+    1. **Midnight Slate** (Default): `#0E1014` background, `#161920` cards.
+    2. **AMOLED Pure Black**: `#000000` background, `#111214` cards, `#1F2229` hairline borders.
+    3. **Warm Charcoal**: `#141210` background, `#1E1B18` cards, `#2E2924` hairline borders.
+- **Feed View Density Toggle (`Card` vs. `Classic`):** Added a compact density toggle icon in `HomeFeedScreen`'s filter strip (persisted in `SecurePreferences`). `Classic` mode renders compact horizontal rows (`CompactClassicPostRow`) with a `72.dp` rounded thumbnail/type-icon on the right for rapid scanning.
+- **Tinted Community Pills & Spring Feedback:** Styled `CommunityPill` with a `14%` accent background tint and `40%` border, and added subtle spring scale bounce feedback on `Watched` and `Bookmark` toggles.
+- **Room Migration `9 → 10`:** Added `communities.bannerPath` (schema exported at `10.json`, all existing user data preserved).
+- **Security:** `FLAG_SECURE` remains unconditionally active on `MainActivity` and `ShareReceiverActivity`; zero network permissions.
 
 ### v1.7.0 (`versionCode = 12`) — Quality-of-Life Polish & Final `FLAG_SECURE` Lockdown
 - **Reset Video Thumbnail to Default (`PostDetailScreen` & Overflow Menu):** Added **Reset Thumbnail** alongside **Set Frame as Thumbnail** for `VIDEO` posts. Re-runs `ThumbnailGenerator` on the stored `localVideoPath` using the default timestamp (`min(1_000_000L, durationUs / 4)`), overwrites `vault_thumbs/<uuid>.jpg`, bumps its mtime, evicts/refreshes `LocalThumbnailCache`, and updates the UI immediately via a reactive cache version flow.
@@ -208,6 +223,7 @@ Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalV
 | `v7` | `6 → 7` | `posts.lastPlaybackPositionMs` |
 | `v8` | `7 → 8` | `communities.isPinned`, indexed `posts.deletedAt` |
 | `v9` | `8 → 9` | New `post_links` table (cascading FK) + single-link backfill |
+| `v10` | `9 → 10` | `communities.bannerPath` (`vault_banners/`) |
 
 ---
 

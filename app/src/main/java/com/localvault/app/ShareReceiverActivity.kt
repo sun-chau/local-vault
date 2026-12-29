@@ -76,6 +76,7 @@ import com.localvault.app.data.storage.UrlMetadataParser
 import com.localvault.app.di.AppContainer
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.theme.AppThemePreset
 import com.localvault.app.ui.theme.LocalVaultTheme
 import com.localvault.app.ui.theme.VaultBackground
 import com.localvault.app.ui.theme.VaultPrimary
@@ -107,7 +108,10 @@ class ShareReceiverActivity : ComponentActivity() {
         val appContainer = (application as LocalVaultApplication).appContainer
 
         setContent {
-            LocalVaultTheme {
+            val activePreset = remember {
+                AppThemePreset.fromId(appContainer.securePreferences.themePresetId)
+            }
+            LocalVaultTheme(preset = activePreset) {
                 QuickSaveOverlay(
                     payload = payload,
                     appContainer = appContainer,

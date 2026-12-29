@@ -61,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -137,11 +139,12 @@ class CommunitiesViewModel(
         accentColorHex: String,
         isDecoyVisible: Boolean,
         avatarUri: Uri?,
+        bannerUri: Uri?,
         onResult: (Result<Long>) -> Unit,
     ) {
         viewModelScope.launch {
             val result = runCatching {
-                repository.createCommunity(name, description, accentColorHex, isDecoyVisible, avatarUri)
+                repository.createCommunity(name, description, accentColorHex, isDecoyVisible, avatarUri, bannerUri)
             }
             onResult(result)
         }
@@ -155,6 +158,8 @@ class CommunitiesViewModel(
         isDecoyVisible: Boolean,
         avatarUri: Uri?,
         removeAvatar: Boolean,
+        bannerUri: Uri?,
+        removeBanner: Boolean,
         onResult: (Result<Unit>) -> Unit,
     ) {
         viewModelScope.launch {
@@ -164,6 +169,7 @@ class CommunitiesViewModel(
                 description = stats.description,
                 accentColorHex = stats.accentColorHex,
                 avatarPath = stats.avatarPath,
+                bannerPath = stats.bannerPath,
                 isDecoyVisible = stats.isDecoyVisible,
                 isPinned = stats.isPinned,
                 createdAt = stats.createdAt,
@@ -177,6 +183,8 @@ class CommunitiesViewModel(
                     isDecoyVisible,
                     avatarUri,
                     removeAvatar,
+                    bannerUri,
+                    removeBanner,
                 )
             }
             onResult(result)
@@ -342,12 +350,13 @@ fun CommunitiesScreen(
             initialDescription = "",
             initialColorHex = PresetAccentColors.first(),
             initialAvatarFile = null,
+            initialBannerFile = null,
             initialDecoyVisible = false,
             showDecoyToggle = !isDecoyMode,
             confirmLabel = "Create",
             onDismiss = { showCreateDialog = false },
-            onSave = { name, desc, color, decoyVisible, avatarUri, _ ->
-                viewModel.createCommunity(name, desc, color, decoyVisible, avatarUri) { result ->
+            onSave = { name, desc, color, decoyVisible, avatarUri, _, bannerUri, _ ->
+                viewModel.createCommunity(name, desc, color, decoyVisible, avatarUri, bannerUri) { result ->
                     result.onSuccess { showCreateDialog = false }
                         .onFailure {
                             Toast.makeText(
@@ -368,12 +377,23 @@ fun CommunitiesScreen(
             initialDescription = target.description,
             initialColorHex = target.accentColorHex,
             initialAvatarFile = viewModel.resolveMediaFile(target.avatarPath),
+            initialBannerFile = viewModel.resolveMediaFile(target.bannerPath),
             initialDecoyVisible = target.isDecoyVisible,
             showDecoyToggle = !isDecoyMode,
             confirmLabel = "Save",
             onDismiss = { editingCommunity = null },
-            onSave = { name, desc, color, decoyVisible, avatarUri, removeAvatar ->
-                viewModel.updateCommunity(target, name, desc, color, decoyVisible, avatarUri, removeAvatar) { result ->
+            onSave = { name, desc, color, decoyVisible, avatarUri, removeAvatar, bannerUri, removeBanner ->
+                viewModel.updateCommunity(
+                    target,
+                    name,
+                    desc,
+                    color,
+                    decoyVisible,
+                    avatarUri,
+                    removeAvatar,
+                    bannerUri,
+                    removeBanner,
+                ) { result ->
                     result.onSuccess { editingCommunity = null }
                         .onFailure {
                             Toast.makeText(
@@ -566,6 +586,7 @@ fun CommunityEditorDialog(
     initialDescription: String,
     initialColorHex: String,
     initialAvatarFile: File? = null,
+    initialBannerFile: File? = null,
     initialDecoyVisible: Boolean = false,
     showDecoyToggle: Boolean = false,
     confirmLabel: String,
@@ -577,6 +598,8 @@ fun CommunityEditorDialog(
         isDecoyVisible: Boolean,
         avatarUri: Uri?,
         removeAvatar: Boolean,
+        bannerUri: Uri?,
+        removeBanner: Boolean,
     ) -> Unit,
 ) {
     var name by remember { mutableStateOf(initialName) }
@@ -585,6 +608,8 @@ fun CommunityEditorDialog(
     var isDecoyVisible by remember { mutableStateOf(initialDecoyVisible) }
     var selectedAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var removeAvatar by remember { mutableStateOf(false) }
+    var selectedBannerUri by remember { mutableStateOf<Uri?>(null) }
+    var removeBanner by remember { mutableStateOf(false) }
 
     val avatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -595,8 +620,18 @@ fun CommunityEditorDialog(
         }
     }
 
+    val bannerPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectedBannerUri = uri
+            removeBanner = false
+        }
+    }
+
     val accent = FormatUtils.parseColorOrDefault(colorHex)
     val hasExistingAvatar = initialAvatarFile != null && initialAvatarFile.exists() && !removeAvatar
+    val hasExistingBanner = initialBannerFile != null && initialBannerFile.exists() && !removeBanner
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -604,6 +639,79 @@ fun CommunityEditorDialog(
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Banner picker preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(74.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    accent.copy(alpha = 0.42f),
+                                    accent.copy(alpha = 0.14f),
+                                    VaultBackground,
+                                ),
+                            ),
+                        )
+                        .clickable {
+                            bannerPickerLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/*"))
+                        },
+                ) {
+                    if (hasExistingBanner && selectedBannerUri == null) {
+                        VaultMediaImage(
+                            file = initialBannerFile,
+                            mimeType = null,
+                            contentDescription = "Community banner",
+                            contentScale = ContentScale.Crop,
+                            showGifBadge = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.36f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.BottomStart,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = when {
+                                    selectedBannerUri != null -> "New banner chosen"
+                                    hasExistingBanner -> "Tap to change banner"
+                                    else -> "Add Banner (optional)"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                            if (selectedBannerUri != null || hasExistingBanner) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = VaultError,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .clickable {
+                                            selectedBannerUri = null
+                                            removeBanner = true
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Avatar picker row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -716,7 +824,18 @@ fun CommunityEditorDialog(
         confirmButton = {
             Button(
                 enabled = FormatUtils.normalizeCommunityRawName(name).isNotBlank(),
-                onClick = { onSave(name, description, colorHex, isDecoyVisible, selectedAvatarUri, removeAvatar) },
+                onClick = {
+                    onSave(
+                        name,
+                        description,
+                        colorHex,
+                        isDecoyVisible,
+                        selectedAvatarUri,
+                        removeAvatar,
+                        selectedBannerUri,
+                        removeBanner,
+                    )
+                },
             ) {
                 Text(confirmLabel)
             }

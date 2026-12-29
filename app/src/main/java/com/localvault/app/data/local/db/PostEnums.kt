@@ -35,3 +35,8 @@ enum class TrashAutoEmptyOption(val days: Int, val label: String) {
             entries.firstOrNull { it.days == days } ?: NEVER
     }
 }
+
+enum class FeedDensity(val label: String) {
+    CARD("Card"),
+    CLASSIC("Classic"),
+}

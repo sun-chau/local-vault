@@ -65,16 +65,18 @@ class BackupRepository(
         val imageFiles = listDirFiles(mediaStorage.imagesDir)
         val thumbFiles = listDirFiles(mediaStorage.thumbsDir)
         val avatarFiles = listDirFiles(mediaStorage.avatarsDir)
+        val bannerFiles = listDirFiles(mediaStorage.bannersDir)
 
         val manifestJson = JSONObject().apply {
             put("app", "LocalVault")
             put("scope", "full")
-            put("schemaVersion", 9)
+            put("schemaVersion", 10)
             put("createdAt", System.currentTimeMillis())
             put("videoCount", videoFiles.size)
             put("imageCount", imageFiles.size)
             put("thumbCount", thumbFiles.size)
             put("avatarCount", avatarFiles.size)
+            put("bannerCount", bannerFiles.size)
         }.toString()
 
         var totalBytes = 0L
@@ -97,11 +99,14 @@ class BackupRepository(
             avatarFiles.forEach { file ->
                 totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.AVATARS_DIR_NAME}/${file.name}")
             }
+            bannerFiles.forEach { file ->
+                totalBytes += writeFileToZip(zip, file, "${MediaStorageManager.BANNERS_DIR_NAME}/${file.name}")
+            }
             zip.finish()
         }
 
         BackupSummary(
-            mediaFileCount = videoFiles.size + imageFiles.size + thumbFiles.size + avatarFiles.size,
+            mediaFileCount = videoFiles.size + imageFiles.size + thumbFiles.size + avatarFiles.size + bannerFiles.size,
             totalBytes = totalBytes,
         )
     }
@@ -143,6 +148,7 @@ class BackupRepository(
 
                 val referencedRelPaths = buildSet {
                     community.avatarPath?.takeIf { it.isNotBlank() }?.let(::add)
+                    community.bannerPath?.takeIf { it.isNotBlank() }?.let(::add)
                     posts.forEach { p ->
                         p.localVideoPath?.takeIf { it.isNotBlank() }?.let(::add)
                         p.localImagePath?.takeIf { it.isNotBlank() }?.let(::add)
@@ -162,7 +168,7 @@ class BackupRepository(
                     put("app", "LocalVault")
                     put("scope", "community")
                     put("communityName", community.name)
-                    put("schemaVersion", 9)
+                    put("schemaVersion", 10)
                     put("createdAt", System.currentTimeMillis())
                     put("postCount", posts.size)
                     put("mediaCount", existingFiles.size)
@@ -229,12 +235,15 @@ class BackupRepository(
                     } else {
                         val oldAvatarRel = cursor.getStringOrNull(backupCommCols, "avatarPath")
                         val copiedAvatar = copyStagedMediaIfExists(stagingRoot, oldAvatarRel, MediaStorageManager.AVATARS_DIR_NAME)
+                        val oldBannerRel = cursor.getStringOrNull(backupCommCols, "bannerPath")
+                        val copiedBanner = copyStagedMediaIfExists(stagingRoot, oldBannerRel, MediaStorageManager.BANNERS_DIR_NAME)
                         val newEntity = CommunityEntity(
                             name = name,
                             description = cursor.getStringOrNull(backupCommCols, "description").orEmpty(),
                             accentColorHex = cursor.getStringOrNull(backupCommCols, "accentColorHex")
                                 ?: LocalVaultDatabase.DEFAULT_COMMUNITY_COLOR,
                             avatarPath = copiedAvatar,
+                            bannerPath = copiedBanner,
                             isDecoyVisible = cursor.getIntOrDefault(backupCommCols, "isDecoyVisible", 0) == 1,
                             isPinned = cursor.getIntOrDefault(backupCommCols, "isPinned", 0) == 1,
                             createdAt = cursor.getLongOrDefault(backupCommCols, "createdAt", System.currentTimeMillis()),
@@ -546,6 +555,7 @@ class BackupRepository(
         val stagedImages = File(stagingRoot, MediaStorageManager.IMAGES_DIR_NAME)
         val stagedThumbs = File(stagingRoot, MediaStorageManager.THUMBS_DIR_NAME)
         val stagedAvatars = File(stagingRoot, MediaStorageManager.AVATARS_DIR_NAME)
+        val stagedBanners = File(stagingRoot, MediaStorageManager.BANNERS_DIR_NAME)
         val stagedDb = File(stagingRoot, DB_ENTRY)
 
         try {
@@ -564,6 +574,7 @@ class BackupRepository(
             replaceDirectoryContents(stagedImages, mediaStorage.imagesDir)
             replaceDirectoryContents(stagedThumbs, mediaStorage.thumbsDir)
             replaceDirectoryContents(stagedAvatars, mediaStorage.avatarsDir)
+            replaceDirectoryContents(stagedBanners, mediaStorage.bannersDir)
             mediaStorage.ensureDirectories()
             reloadDatabase()
 
@@ -647,6 +658,7 @@ class BackupRepository(
             MediaStorageManager.IMAGES_DIR_NAME -> mediaStorage.imagesDir
             MediaStorageManager.THUMBS_DIR_NAME -> mediaStorage.thumbsDir
             MediaStorageManager.AVATARS_DIR_NAME -> mediaStorage.avatarsDir
+            MediaStorageManager.BANNERS_DIR_NAME -> mediaStorage.bannersDir
             else -> return null
         }
         destDir.mkdirs()
@@ -679,6 +691,7 @@ class BackupRepository(
                     description TEXT NOT NULL,
                     accentColorHex TEXT NOT NULL,
                     avatarPath TEXT,
+                    bannerPath TEXT,
                     isDecoyVisible INTEGER NOT NULL DEFAULT 0,
                     isPinned INTEGER NOT NULL DEFAULT 0,
                     createdAt INTEGER NOT NULL
@@ -771,6 +784,7 @@ class BackupRepository(
                         put("description", community.description)
                         put("accentColorHex", community.accentColorHex)
                         put("avatarPath", community.avatarPath)
+                        put("bannerPath", community.bannerPath)
                         put("isDecoyVisible", if (community.isDecoyVisible) 1 else 0)
                         put("isPinned", if (community.isPinned) 1 else 0)
                         put("createdAt", community.createdAt)
@@ -881,6 +895,7 @@ class BackupRepository(
             MediaStorageManager.IMAGES_DIR_NAME,
             MediaStorageManager.THUMBS_DIR_NAME,
             MediaStorageManager.AVATARS_DIR_NAME,
+            MediaStorageManager.BANNERS_DIR_NAME,
         ).forEach { File(stagingRoot, it).mkdirs() }
 
         val inStream = context.contentResolver.openInputStream(sourceUri)
@@ -925,7 +940,8 @@ class BackupRepository(
                     normalizedName.startsWith("${MediaStorageManager.VIDEOS_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.IMAGES_DIR_NAME}/") ||
                         normalizedName.startsWith("${MediaStorageManager.THUMBS_DIR_NAME}/") ||
-                        normalizedName.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") -> mediaCount++
+                        normalizedName.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") ||
+                        normalizedName.startsWith("${MediaStorageManager.BANNERS_DIR_NAME}/") -> mediaCount++
                 }
             }
         }
@@ -1030,7 +1046,8 @@ class BackupRepository(
             (name.startsWith("${MediaStorageManager.VIDEOS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.IMAGES_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
             (name.startsWith("${MediaStorageManager.THUMBS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
-            (name.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/'))
+            (name.startsWith("${MediaStorageManager.AVATARS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/')) ||
+            (name.startsWith("${MediaStorageManager.BANNERS_DIR_NAME}/") && leaf.isNotBlank() && !leaf.contains('/'))
     }
 
     private fun hasValidSqliteHeader(file: File): Boolean {

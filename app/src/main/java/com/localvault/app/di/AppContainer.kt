@@ -10,6 +10,7 @@ import com.localvault.app.data.storage.MediaStorageManager
 import com.localvault.app.data.storage.OriginalFileDeleter
 import com.localvault.app.data.storage.ThumbnailGenerator
 import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.theme.AppThemePreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +28,14 @@ class AppContainer(context: Context) {
 
     val securePreferences = SecurePreferences(appContext)
     val appLockManager = AppLockManager(appContext, securePreferences)
+
+    private val _themePreset = MutableStateFlow(AppThemePreset.fromId(securePreferences.themePresetId))
+    val themePreset: StateFlow<AppThemePreset> = _themePreset.asStateFlow()
+
+    fun setThemePreset(preset: AppThemePreset) {
+        securePreferences.themePresetId = preset.id
+        _themePreset.value = preset
+    }
     val thumbnailGenerator = ThumbnailGenerator(appContext)
     val mediaStorageManager = MediaStorageManager(appContext, thumbnailGenerator)
     val originalFileDeleter = OriginalFileDeleter(appContext)

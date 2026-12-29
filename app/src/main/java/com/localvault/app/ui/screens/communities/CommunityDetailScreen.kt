@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,9 +67,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -250,13 +257,25 @@ class CommunityDetailViewModel(
         isDecoyVisible: Boolean,
         avatarUri: Uri?,
         removeAvatar: Boolean,
+        bannerUri: Uri?,
+        removeBanner: Boolean,
         onResult: (Result<Unit>) -> Unit,
     ) {
         val current = community.value ?: return
         viewModelScope.launch {
             onResult(
                 runCatching {
-                    repository.updateCommunity(current, name, desc, colorHex, isDecoyVisible, avatarUri, removeAvatar)
+                    repository.updateCommunity(
+                        current,
+                        name,
+                        desc,
+                        colorHex,
+                        isDecoyVisible,
+                        avatarUri,
+                        removeAvatar,
+                        bannerUri,
+                        removeBanner,
+                    )
                 },
             )
         }
@@ -550,13 +569,130 @@ fun CommunityDetailScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding()),
         ) {
-            community?.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VaultTextSecondary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                )
+            community?.let { current ->
+                val bannerFile = remember(current.bannerPath) {
+                    viewModel.resolveMediaFile(current.bannerPath)
+                }
+                val avatarFile = remember(current.avatarPath) {
+                    viewModel.resolveMediaFile(current.avatarPath)
+                }
+                val accent = FormatUtils.parseColorOrDefault(current.accentColorHex)
+                val collapseFraction = scrollBehavior.state.collapsedFraction.coerceIn(0f, 1f)
+                val bannerHeight = 120.dp * (1f - collapseFraction)
+                val unwatchedCount = posts.count { !it.isWatched }
+
+                if (bannerHeight > 1.dp) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(bannerHeight)
+                            .clipToBounds()
+                            .graphicsLayer { alpha = (1f - collapseFraction * 1.25f).coerceIn(0f, 1f) },
+                    ) {
+                        if (bannerFile != null && bannerFile.exists()) {
+                            VaultMediaImage(
+                                file = bannerFile,
+                                mimeType = null,
+                                contentDescription = "${current.name} banner",
+                                contentScale = ContentScale.Crop,
+                                showGifBadge = false,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                accent.copy(alpha = 0.42f),
+                                                accent.copy(alpha = 0.16f),
+                                                VaultBackground,
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        }
+
+                        // Smooth dark bottom scrim behind DP, title, and stats
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Black.copy(alpha = 0.12f),
+                                            Color.Black.copy(alpha = 0.48f),
+                                            VaultBackground.copy(alpha = 0.94f),
+                                        ),
+                                    ),
+                                ),
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (avatarFile != null && avatarFile.exists()) {
+                                VaultMediaImage(
+                                    file = avatarFile,
+                                    mimeType = null,
+                                    contentDescription = current.name,
+                                    contentScale = ContentScale.Crop,
+                                    showGifBadge = false,
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(CircleShape),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.24f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "r/",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = FormatUtils.formatCommunityName(current.name),
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (current.description.isNotBlank()) {
+                                    Text(
+                                        text = current.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = VaultTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "${posts.size} post${if (posts.size == 1) "" else "s"} • $unwatchedCount unwatched",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VaultTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -730,12 +866,22 @@ fun CommunityDetailScreen(
                 initialDescription = current.description,
                 initialColorHex = current.accentColorHex,
                 initialAvatarFile = viewModel.resolveMediaFile(current.avatarPath),
+                initialBannerFile = viewModel.resolveMediaFile(current.bannerPath),
                 initialDecoyVisible = current.isDecoyVisible,
                 showDecoyToggle = !isDecoyMode,
                 confirmLabel = "Save",
                 onDismiss = { showEditCommunityDialog = false },
-                onSave = { name, desc, color, decoyVisible, avatarUri, removeAvatar ->
-                    viewModel.updateCommunity(name, desc, color, decoyVisible, avatarUri, removeAvatar) { result ->
+                onSave = { name, desc, color, decoyVisible, avatarUri, removeAvatar, bannerUri, removeBanner ->
+                    viewModel.updateCommunity(
+                        name,
+                        desc,
+                        color,
+                        decoyVisible,
+                        avatarUri,
+                        removeAvatar,
+                        bannerUri,
+                        removeBanner,
+                    ) { result ->
                         result.onSuccess { showEditCommunityDialog = false }
                             .onFailure {
                                 Toast.makeText(context, it.message ?: "Unable to update.", Toast.LENGTH_SHORT).show()

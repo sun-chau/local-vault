@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.localvault.app.data.local.db.CommunitySortOrder
+import com.localvault.app.data.local.db.FeedDensity
 import org.json.JSONArray
 
 class SecurePreferences(context: Context) {
@@ -107,6 +108,18 @@ class SecurePreferences(context: Context) {
             prefs.edit().putString(KEY_COMMUNITY_SORT_ORDER, value).apply()
         }
 
+    var themePresetId: String
+        get() = prefs.getString(KEY_THEME_PRESET_ID, "midnight_slate") ?: "midnight_slate"
+        set(value) {
+            prefs.edit().putString(KEY_THEME_PRESET_ID, value).apply()
+        }
+
+    var feedDensityName: String
+        get() = prefs.getString(KEY_FEED_DENSITY, FeedDensity.CARD.name) ?: FeedDensity.CARD.name
+        set(value) {
+            prefs.edit().putString(KEY_FEED_DENSITY, value).apply()
+        }
+
     var failedAttempts: Int
         get() = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
         set(value) {
@@ -158,6 +171,8 @@ class SecurePreferences(context: Context) {
         private const val KEY_LAST_COMMUNITY_ID = "last_used_community_id"
         private const val KEY_TRASH_AUTO_EMPTY_DAYS = "trash_auto_empty_days"
         private const val KEY_COMMUNITY_SORT_ORDER = "community_sort_order"
+        private const val KEY_THEME_PRESET_ID = "theme_preset_id"
+        private const val KEY_FEED_DENSITY = "feed_density"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_RECENT_SEARCHES = "recent_searches"
         private const val MAX_RECENT_SEARCHES = 8

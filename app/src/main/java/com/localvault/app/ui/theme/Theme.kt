@@ -7,7 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val VaultDarkColorScheme = darkColorScheme(
+private fun buildDarkColorScheme(preset: AppThemePreset) = darkColorScheme(
     primary = VaultPrimary,
     onPrimary = VaultOnPrimary,
     primaryContainer = VaultPrimaryContainer,
@@ -18,19 +18,19 @@ private val VaultDarkColorScheme = darkColorScheme(
     onSecondaryContainer = VaultOnSecondaryContainer,
     tertiary = VaultTertiary,
     onTertiary = VaultOnTertiary,
-    background = VaultBackground,
+    background = preset.background,
     onBackground = VaultTextPrimary,
-    surface = VaultSurface,
+    surface = preset.surface,
     onSurface = VaultTextPrimary,
-    surfaceVariant = VaultSurfaceVariant,
+    surfaceVariant = preset.surfaceVariant,
     onSurfaceVariant = VaultTextSecondary,
-    surfaceContainerLowest = VaultBackground,
-    surfaceContainerLow = VaultSurface,
-    surfaceContainer = VaultSurface,
-    surfaceContainerHigh = VaultSurfaceVariant,
-    surfaceContainerHighest = VaultSurfaceHighest,
-    outline = VaultBorder,
-    outlineVariant = VaultSurfaceVariant,
+    surfaceContainerLowest = preset.background,
+    surfaceContainerLow = preset.surface,
+    surfaceContainer = preset.surface,
+    surfaceContainerHigh = preset.surfaceVariant,
+    surfaceContainerHighest = preset.surfaceHighest,
+    outline = preset.border,
+    outlineVariant = preset.surfaceVariant,
     error = VaultError,
     onError = VaultOnError,
     errorContainer = VaultErrorContainer,
@@ -47,10 +47,12 @@ private val VaultShapes = Shapes(
 
 @Composable
 fun LocalVaultTheme(
+    preset: AppThemePreset = AppThemePreset.MIDNIGHT_SLATE,
     content: @Composable () -> Unit,
 ) {
+    applyVaultThemePreset(preset)
     MaterialTheme(
-        colorScheme = VaultDarkColorScheme,
+        colorScheme = buildDarkColorScheme(preset),
         typography = VaultTypography,
         shapes = VaultShapes,
         content = content,

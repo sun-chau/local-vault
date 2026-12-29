@@ -17,6 +17,7 @@ interface CommunityDao {
             c.description,
             c.accentColorHex,
             c.avatarPath,
+            c.bannerPath,
             c.isDecoyVisible,
             c.isPinned,
             c.createdAt,
@@ -76,6 +77,9 @@ interface CommunityDao {
 
     @Query("SELECT avatarPath FROM communities WHERE avatarPath IS NOT NULL AND avatarPath != ''")
     suspend fun getAllAvatarPaths(): List<String>
+
+    @Query("SELECT bannerPath FROM communities WHERE bannerPath IS NOT NULL AND bannerPath != ''")
+    suspend fun getAllBannerPaths(): List<String>
 
     @Query("DELETE FROM communities WHERE id = :id")
     suspend fun deleteById(id: Long)

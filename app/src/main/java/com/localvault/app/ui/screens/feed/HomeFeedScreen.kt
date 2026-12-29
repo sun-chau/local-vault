@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewHeadline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -81,6 +83,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.FeedDensity
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
@@ -93,6 +96,7 @@ import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.components.BulkChangeFlairDialog
 import com.localvault.app.ui.components.BulkMoveCommunityDialog
 import com.localvault.app.ui.components.BulkSelectionTopBar
+import com.localvault.app.ui.components.CompactClassicPostRow
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
@@ -140,6 +144,15 @@ class HomeFeedViewModel(
 
     private val _recentSearches = MutableStateFlow(securePreferences.getRecentSearches())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    private val _feedDensity = MutableStateFlow(repository.getFeedDensity())
+    val feedDensity: StateFlow<FeedDensity> = _feedDensity.asStateFlow()
+
+    fun toggleFeedDensity() {
+        val next = if (_feedDensity.value == FeedDensity.CARD) FeedDensity.CLASSIC else FeedDensity.CARD
+        _feedDensity.value = next
+        repository.setFeedDensity(next)
+    }
 
     val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -303,6 +316,7 @@ fun HomeFeedScreen(
     val mediaMap by viewModel.mediaMap.collectAsState()
     val linksMap by viewModel.linksMap.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
+    val feedDensity by viewModel.feedDensity.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     var searchExpanded by remember { mutableStateOf(filter.searchQuery.isNotEmpty()) }
@@ -694,6 +708,21 @@ fun HomeFeedScreen(
                     }
                 }
 
+                IconButton(
+                    onClick = {
+                        videoController.stopAndRelease()
+                        viewModel.toggleFeedDensity()
+                    },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = if (feedDensity == FeedDensity.CLASSIC) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewHeadline,
+                        contentDescription = if (feedDensity == FeedDensity.CLASSIC) "Switch to Card view" else "Switch to Classic compact view",
+                        tint = if (feedDensity == FeedDensity.CLASSIC) VaultPrimary else VaultTextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
                 Box {
                     IconButton(
                         onClick = { sortMenuExpanded = true },
@@ -759,6 +788,47 @@ fun HomeFeedScreen(
                         val postLinks = remember(post.id, linksMap) {
                             viewModel.effectiveLinksList(post, linksMap)
                         }
+                        if (feedDensity == FeedDensity.CLASSIC) {
+                            CompactClassicPostRow(
+                                post = post,
+                                thumbnailFile = if (post.postType == PostType.VIDEO) {
+                                    viewModel.resolveMediaFile(post.thumbnailPath)
+                                } else {
+                                    null
+                                },
+                                mediaItems = postMedia,
+                                resolveMediaFile = viewModel::resolveMediaFile,
+                                onOpenDetail = {
+                                    if (selectionMode) {
+                                        selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                                    } else {
+                                        onOpenPost(post.id)
+                                    }
+                                },
+                                onToggleWatched = { viewModel.toggleWatched(post) },
+                                onToggleBookmarked = { viewModel.toggleBookmarked(post) },
+                                onTogglePinned = { viewModel.togglePinned(post) },
+                                onResetThumbnail = {
+                                    viewModel.resetVideoThumbnail(post.id) { result ->
+                                        result.onSuccess {
+                                            Toast.makeText(context, "Thumbnail reset to default.", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Failed to reset thumbnail.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onMoveToCommunity = { pendingMovePost = post },
+                                onShowMediaInfo = { pendingMediaInfo = post },
+                                onEdit = { onEditPost(post.id) },
+                                onDelete = { pendingDelete = post },
+                                onCommunityClick = { onOpenCommunity(post.communityId) },
+                                selectionMode = selectionMode,
+                                isSelected = post.id in selectedIds,
+                                onLongClick = {
+                                    selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
+                                },
+                            )
+                        } else {
                         PostCard(
                             post = post,
                             videoFile = if (post.postType == PostType.VIDEO) {
@@ -830,6 +900,7 @@ fun HomeFeedScreen(
                                 onOpenCommunity(post.communityId)
                             },
                         )
+                        }
                     }
                 }
             }
