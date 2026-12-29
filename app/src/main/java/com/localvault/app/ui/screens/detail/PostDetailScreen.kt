@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
@@ -111,8 +112,10 @@ import com.localvault.app.ui.components.InlineVideoPlayerBox
 import com.localvault.app.ui.components.LocalThumbnailCache
 import com.localvault.app.ui.components.MarkdownOutlinedTextField
 import com.localvault.app.ui.components.MarkdownText
+import com.localvault.app.ui.components.MarkdownTitleText
 import com.localvault.app.ui.components.MarkdownToolbar
 import com.localvault.app.ui.components.MediaCarousel
+import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.VaultMediaExporter
 import com.localvault.app.ui.components.ZoomableMediaImage
 import com.localvault.app.ui.components.applyMarkdownAction
@@ -196,6 +199,7 @@ fun PostDetailScreen(
     sharedVideoController: FeedVideoController,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
+    onOpenCommunity: (Long) -> Unit = {},
     onTrimVideo: ((Long) -> Unit)? = null,
     mediaExporter: VaultMediaExporter,
     onOpenFullscreen: (postId: Long, positionMs: Long, speed: Float, muted: Boolean) -> Unit,
@@ -230,6 +234,7 @@ fun PostDetailScreen(
     val carouselState = rememberPagerState(pageCount = { effectiveMedia.size.coerceAtLeast(1) })
     var exportMenuExpanded by remember { mutableStateOf(false) }
     var videoMenuExpanded by remember { mutableStateOf(false) }
+    var showMediaInfo by remember { mutableStateOf(false) }
 
     val videoController = sharedVideoController
     val playbackState by videoController.state.collectAsState()
@@ -280,6 +285,9 @@ fun PostDetailScreen(
                 },
                 actions = {
                     post?.let { current ->
+                        IconButton(onClick = { showMediaInfo = true }) {
+                            Icon(Icons.Rounded.Info, contentDescription = "Media info")
+                        }
                         if (current.postType == PostType.IMAGE && effectiveMedia.size > 1) {
                             Box {
                                 IconButton(onClick = { exportMenuExpanded = true }) {
@@ -371,6 +379,16 @@ fun PostDetailScreen(
                                         onClick = {
                                             videoMenuExpanded = false
                                             mediaExporter.saveSinglePost(current)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Media Info") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            videoMenuExpanded = false
+                                            showMediaInfo = true
                                         },
                                     )
                                 }
@@ -609,6 +627,12 @@ fun PostDetailScreen(
                             name = currentPost.communityName,
                             accentColorHex = currentPost.communityColorHex,
                             avatarFile = viewModel.resolveMediaFile(currentPost.communityAvatarPath),
+                            onClick = {
+                                if (playbackState.activePostId == currentPost.id) {
+                                    videoController.stopAndRelease()
+                                }
+                                onOpenCommunity(currentPost.communityId)
+                            },
                         )
                         if (!currentPost.flairLabel.isNullOrBlank()) {
                             FlairChip(
@@ -626,7 +650,7 @@ fun PostDetailScreen(
 
                     if (currentPost.title.isNotBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(
+                        MarkdownTitleText(
                             text = currentPost.title,
                             style = MaterialTheme.typography.headlineMedium,
                         )
@@ -940,6 +964,17 @@ fun PostDetailScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showMediaInfo) {
+        post?.let { current ->
+            MediaInfoBottomSheet(
+                post = current,
+                mediaItems = effectiveMedia,
+                resolveMediaFile = viewModel::resolveMediaFile,
+                onDismiss = { showMediaInfo = false },
+            )
         }
     }
 

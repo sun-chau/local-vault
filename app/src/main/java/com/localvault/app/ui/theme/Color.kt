@@ -3,6 +3,7 @@ package com.localvault.app.ui.theme
 import androidx.compose.ui.graphics.Color
 
 val VaultBackground = Color(0xFF0E1014)
+val VaultTextBoxBackground = Color(0xFF090B0E)
 val VaultSurface = Color(0xFF161920)
 val VaultSurfaceVariant = Color(0xFF20252F)
 val VaultSurfaceHighest = Color(0xFF29303D)

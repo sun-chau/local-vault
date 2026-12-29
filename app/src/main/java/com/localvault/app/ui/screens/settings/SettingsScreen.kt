@@ -397,7 +397,7 @@ fun SettingsScreen(
                     SettingsRow(
                         icon = Icons.Rounded.Lock,
                         title = "Lock Vault Now",
-                        subtitle = "FLAG_SECURE is active to block screenshots & previews",
+                        subtitle = "FLAG_SECURE disabled in this build",
                         onClick = { viewModel.appLockManager.lockNow() },
                     )
                     if (!isDecoyMode) {

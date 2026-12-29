@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -91,11 +90,7 @@ import kotlinx.coroutines.launch
  */
 class ShareReceiverActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Enforce FLAG_SECURE at all times to block screenshots, screen recording, and Recents previews
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE,
-        )
+        // FLAG_SECURE intentionally disabled for v1.6.2 review build per user request
         super.onCreate(savedInstanceState)
 
         val payload = parseIncomingIntent(intent)

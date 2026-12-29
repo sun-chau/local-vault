@@ -18,9 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -92,6 +93,7 @@ import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.MediaThumbnailGrid
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.PostTypeFilterPill
@@ -123,6 +125,16 @@ class CommunityDetailViewModel(
     private val repository: VaultRepository,
     private val backupRepository: BackupRepository,
 ) : ViewModel() {
+    val listState = LazyListState()
+    val gridState = LazyStaggeredGridState()
+
+    private val _isGridView = MutableStateFlow(false)
+    val isGridView: StateFlow<Boolean> = _isGridView.asStateFlow()
+
+    fun toggleGridView() {
+        _isGridView.value = !_isGridView.value
+    }
+
     val community: StateFlow<CommunityEntity?> = repository.observeCommunity(communityId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -290,7 +302,9 @@ fun CommunityDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val listState = rememberLazyListState()
+    val listState = viewModel.listState
+    val gridState = viewModel.gridState
+    val isGridView by viewModel.isGridView.collectAsState()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val community by viewModel.community.collectAsState()
@@ -306,6 +320,7 @@ fun CommunityDetailScreen(
     var showEditCommunityDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var pendingDeletePost by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
 
     val exportCommunityLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -321,7 +336,6 @@ fun CommunityDetailScreen(
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
-    var isGridView by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
 
     BackHandler(enabled = selectionMode) {
@@ -422,7 +436,7 @@ fun CommunityDetailScreen(
                     IconButton(
                         onClick = {
                             videoController.stopAndRelease()
-                            isGridView = !isGridView
+                            viewModel.toggleGridView()
                         },
                     ) {
                         Icon(
@@ -584,6 +598,7 @@ fun CommunityDetailScreen(
                     resolveMediaFile = viewModel::resolveMediaFile,
                     selectionMode = selectionMode,
                     selectedIds = selectedIds,
+                    gridState = gridState,
                     onPostClick = { post ->
                         if (selectionMode) {
                             selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
@@ -665,6 +680,7 @@ fun CommunityDetailScreen(
                             onSaveAllImagesAsZip = { items ->
                                 mediaExporter.saveGalleryZip(post.title, items)
                             },
+                            onShowMediaInfo = { pendingMediaInfo = post },
                         )
                     }
                 }
@@ -709,6 +725,18 @@ fun CommunityDetailScreen(
                 },
             )
         }
+    }
+
+    pendingMediaInfo?.let { post ->
+        val postMedia = remember(post.id, mediaMap) {
+            viewModel.effectiveMediaList(post, mediaMap)
+        }
+        MediaInfoBottomSheet(
+            post = post,
+            mediaItems = postMedia,
+            resolveMediaFile = viewModel::resolveMediaFile,
+            onDismiss = { pendingMediaInfo = null },
+        )
     }
 
     pendingDeletePost?.let { post ->

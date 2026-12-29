@@ -126,4 +126,34 @@ class MarkdownParserTest {
         assertTrue(tabled.text.contains("| :--- | :--- |"))
         assertTrue(tabled.text.contains("| Value 1 | Value 2 |"))
     }
+
+    @Test
+    fun `supports nested inline formatting divider block and inline titles`() {
+        val nested = MarkdownFormatter.toAnnotatedString("Use **`print()`** and ***both***")
+        assertEquals("Use  print()  and both", nested.text)
+        assertTrue(
+            nested.spanStyles.any {
+                it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold
+            },
+        )
+        assertTrue(
+            nested.spanStyles.any {
+                it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace
+            },
+        )
+        assertTrue(
+            nested.spanStyles.any {
+                it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            },
+        )
+
+        val blocks = MarkdownFormatter.parseBlocks("Above\n---\nBelow")
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[1] is MarkdownBlock.DividerBlock)
+
+        val title = MarkdownFormatter.toInlineAnnotatedString("# Keep Hash **Bold** `code`")
+        assertEquals("# Keep Hash Bold  code ", title.text)
+        assertTrue(title.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
+        assertTrue(title.spanStyles.any { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace })
+    }
 }

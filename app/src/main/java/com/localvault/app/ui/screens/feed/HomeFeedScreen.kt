@@ -18,9 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -96,6 +96,7 @@ import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.PostTypeFilterPill
 import com.localvault.app.ui.components.VaultMediaExporter
@@ -130,6 +131,8 @@ class HomeFeedViewModel(
     private val repository: VaultRepository,
     private val securePreferences: SecurePreferences,
 ) : ViewModel() {
+    val listState = LazyListState()
+
     private val _filter = MutableStateFlow(FeedFilterState())
     val filter: StateFlow<FeedFilterState> = _filter.asStateFlow()
 
@@ -273,7 +276,7 @@ fun HomeFeedScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val listState = rememberLazyListState()
+    val listState = viewModel.listState
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val filter by viewModel.filter.collectAsState()
@@ -290,6 +293,7 @@ fun HomeFeedScreen(
     var communityMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
@@ -801,6 +805,7 @@ fun HomeFeedScreen(
                             onSaveAllImagesAsZip = { items ->
                                 mediaExporter.saveGalleryZip(post.title, items)
                             },
+                            onShowMediaInfo = { pendingMediaInfo = post },
                             onCommunityClick = {
                                 videoController.stopAndRelease()
                                 onOpenCommunity(post.communityId)
@@ -810,6 +815,18 @@ fun HomeFeedScreen(
                 }
             }
         }
+    }
+
+    pendingMediaInfo?.let { post ->
+        val postMedia = remember(post.id, mediaMap) {
+            viewModel.effectiveMediaList(post, mediaMap)
+        }
+        MediaInfoBottomSheet(
+            post = post,
+            mediaItems = postMedia,
+            resolveMediaFile = viewModel::resolveMediaFile,
+            onDismiss = { pendingMediaInfo = null },
+        )
     }
 
     pendingDelete?.let { post ->

@@ -105,6 +105,7 @@ import com.localvault.app.ui.components.FlairChip
 import com.localvault.app.ui.components.HairlineVideoProgressBar
 import com.localvault.app.ui.components.LocalThumbnailImage
 import com.localvault.app.ui.components.MarkdownText
+import com.localvault.app.ui.components.MarkdownTitleText
 import com.localvault.app.ui.components.MediaCarousel
 import com.localvault.app.ui.components.PlaybackSpeedOptions
 import com.localvault.app.ui.components.VaultMediaExporter
@@ -508,7 +509,7 @@ fun SwipePostsScreen(
                                             }
                                         }
 
-                                        Text(
+                                        MarkdownTitleText(
                                             text = post.title,
                                             style = MaterialTheme.typography.headlineMedium,
                                             color = VaultTextPrimary,
@@ -588,7 +589,7 @@ fun SwipePostsScreen(
                                             .padding(20.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Text(
+                                        MarkdownTitleText(
                                             text = post.title,
                                             style = MaterialTheme.typography.headlineMedium,
                                             color = VaultTextPrimary,
@@ -787,7 +788,7 @@ fun SwipePostsScreen(
                         }
                         if (post.title.isNotBlank()) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(
+                            MarkdownTitleText(
                                 text = post.title,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     color = Color.White,
@@ -809,6 +810,20 @@ fun SwipePostsScreen(
                             HairlineVideoProgressBar(
                                 progress = progress,
                                 isScrubbing = isScrubbing,
+                                durationMs = safeDuration,
+                                showThumb = true,
+                                onSeekLive = { target ->
+                                    player.seekTo(target)
+                                    positionMs = target
+                                },
+                                onSeekFinished = { target ->
+                                    player.seekTo(target)
+                                    positionMs = target
+                                    scope.launch {
+                                        repository.savePlaybackProgress(post.id, target, safeDuration, completed = false)
+                                    }
+                                },
+                                onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
                             )
                         }
                     }

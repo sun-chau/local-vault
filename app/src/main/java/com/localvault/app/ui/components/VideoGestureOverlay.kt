@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FastForward
@@ -49,32 +50,132 @@ import com.localvault.app.ui.theme.VaultPrimary
 import kotlinx.coroutines.delay
 
 /**
- * Minimalist 2.5.dp hairline progress bar pinned along the very bottom edge of a video frame.
- * Expands smoothly to 5.dp while actively scrubbing.
+ * Sleek interactive hairline progress bar (3.dp visual track expanding to 5.dp while scrubbing,
+ * with a subtle circular thumb dot when controls are visible or actively scrubbing).
+ * Wrapped in a 28.dp tall touch hitbox supporting BOTH direct tap-to-seek and direct slider drag.
  */
 @Composable
 fun HairlineVideoProgressBar(
     progress: Float,
     isScrubbing: Boolean,
     modifier: Modifier = Modifier,
+    durationMs: Long = 0L,
+    showThumb: Boolean = false,
+    onSeekLive: ((Long) -> Unit)? = null,
+    onSeekFinished: ((Long) -> Unit)? = null,
+    onScrubbingChanged: ((Boolean) -> Unit)? = null,
 ) {
     val barHeight by animateDpAsState(
-        targetValue = if (isScrubbing) 5.dp else 2.5.dp,
+        targetValue = if (isScrubbing) 5.dp else 3.dp,
         label = "hairlineHeight",
     )
-    val clamped = progress.coerceIn(0f, 1f)
+    var localDragging by remember { mutableStateOf(false) }
+    var localFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val latestDuration by rememberUpdatedState(durationMs)
+    val latestOnSeekLive by rememberUpdatedState(onSeekLive)
+    val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+
+    val activeFraction = if (localDragging) localFraction else progress.coerceIn(0f, 1f)
+    val interactive = durationMs > 0L && (onSeekLive != null || onSeekFinished != null)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(barHeight)
-            .background(Color.White.copy(alpha = 0.28f)),
+            .then(
+                if (interactive) {
+                    Modifier
+                        .height(28.dp)
+                        .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val dur = latestDuration
+                                if (dur > 0L) {
+                                    val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                    val target = (fraction * dur).toLong()
+                                    latestOnSeekFinished?.invoke(target)
+                                        ?: latestOnSeekLive?.invoke(target)
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    val dur = latestDuration
+                                    if (dur > 0L) {
+                                        localDragging = true
+                                        localFraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                        latestOnScrubbingChanged?.invoke(true)
+                                        latestOnSeekLive?.invoke((localFraction * dur).toLong())
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (localDragging) {
+                                        val dur = latestDuration
+                                        localDragging = false
+                                        latestOnSeekFinished?.invoke((localFraction * dur).toLong())
+                                        latestOnScrubbingChanged?.invoke(false)
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (localDragging) {
+                                        localDragging = false
+                                        latestOnScrubbingChanged?.invoke(false)
+                                    }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    val dur = latestDuration
+                                    if (localDragging && dur > 0L) {
+                                        change.consume()
+                                        localFraction = (localFraction + dragAmount / barWidthPx).coerceIn(0f, 1f)
+                                        latestOnSeekLive?.invoke((localFraction * dur).toLong())
+                                    }
+                                },
+                            )
+                        }
+                } else {
+                    Modifier.height(barHeight)
+                },
+            ),
+        contentAlignment = Alignment.BottomStart,
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(clamped)
-                .fillMaxHeight()
-                .background(VaultPrimary),
-        )
+                .fillMaxWidth()
+                .height(barHeight)
+                .background(Color.White.copy(alpha = 0.30f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(activeFraction)
+                    .fillMaxHeight()
+                    .background(VaultPrimary),
+            )
+        }
+        if (showThumb || isScrubbing || localDragging) {
+            val thumbSize = if (isScrubbing || localDragging) 12.dp else 9.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (activeFraction > 0f) {
+                    Spacer(modifier = Modifier.weight(activeFraction.coerceAtLeast(0.001f)))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .background(VaultPrimary, CircleShape),
+                )
+                if (activeFraction < 1f) {
+                    Spacer(modifier = Modifier.weight((1f - activeFraction).coerceAtLeast(0.001f)))
+                }
+            }
+        }
     }
 }
 

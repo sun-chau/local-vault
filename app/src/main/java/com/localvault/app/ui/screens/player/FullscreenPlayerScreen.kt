@@ -241,6 +241,10 @@ fun FullscreenPlayerScreen(
                     if (playerViewRef === view) {
                         playerViewRef = null
                     }
+                    val tv = view.videoSurfaceView as? TextureView
+                    if (tv != null) {
+                        runCatching { activePlayer.clearVideoTextureView(tv) }
+                    }
                     view.player = null
                 },
             )
@@ -426,10 +430,18 @@ fun FullscreenPlayerScreen(
             }
         }
 
-        // Minimalist 2.5.dp hairline progress bar along very bottom edge
+        // Sleek interactive 3.dp hairline progress bar inside 28.dp tap+drag touch hitbox
         HairlineVideoProgressBar(
             progress = progress,
             isScrubbing = isScrubbing,
+            durationMs = safeDuration,
+            showThumb = controlsVisible,
+            onSeekLive = { target -> sharedVideoController.seekTo(target) },
+            onSeekFinished = { target ->
+                sharedVideoController.seekTo(target)
+                sharedVideoController.persistCurrent(completed = false)
+            },
+            onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding(),

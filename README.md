@@ -16,7 +16,7 @@ Save videos, animated GIFs, multi-photo galleries, web links, and Markdown notes
   - `vault_thumbs/` — auto-extracted JPEG video thumbnails (≤ 720 px)
   - `vault_avatars/` — custom community profile pictures (DPs)
 - **No Auto-Backup:** `android:allowBackup="false"` prevents Android from syncing app data to cloud backups.
-- **Screen Capture Protection:** `WindowManager.LayoutParams.FLAG_SECURE` is unconditionally enforced on `MainActivity` and `ShareReceiverActivity` to block screenshots, screen recording, and Recents previews.
+- **Screen Capture Protection:** `WindowManager.LayoutParams.FLAG_SECURE` is supported on `MainActivity` and `ShareReceiverActivity` to block screenshots, screen recording, and Recents previews *(temporarily disabled in `v1.6.2` review build per user request)*.
 - **Encrypted Credentials & History:** Real PIN, optional Decoy PIN (salted PBKDF2WithHmacSHA256, 120,000 iterations), lock preferences, cooldown timestamp, and recent search history (last 8 queries) are stored inside `EncryptedSharedPreferences` backed by Android Keystore (`AES256_GCM` / `AES256_SIV`).
 
 ### Final Merged Release Permissions
@@ -31,10 +31,10 @@ The merged release manifest declares **only**:
 
 - **Reddit-Style Communities & Flairs:** Create/edit/delete communities with accent colors, descriptions, optional circular profile pictures (DPs), **Pin / Unpin to top**, Decoy Mode visibility toggles, **single-community `.zip` export**, and color-coded flairs.
 - **4 Post Types:**
-  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), shared live `ExoPlayer` for seamless **Feed ↔ Post Detail ↔ Fullscreen ↔ Back** handoff, persisted resume position & auto-watched at 90%, YouTube-style gestures (live horizontal drag scrub, double-tap ±10s, hold-for-2x), `2.5.dp` hairline progress bar, `48.dp` touch targets, `Loop` / `Auto-Next` / `Off` playback modes, orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
+  - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), shared live `ExoPlayer` (`AppContainer`) with safe `TextureView` handoff for seamless **Feed ↔ Post Detail ↔ Fullscreen ↔ Back** continuity, persisted resume position & auto-watched at 90%, YouTube-style gestures (live horizontal drag scrub, double-tap ±10s, hold-for-2x), interactive `3.dp` progress bar (`28.dp` tap/drag hitbox with thumb dot), `48.dp` touch targets, `Loop` / `Auto-Next` / `Off` playback modes, orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
   - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
   - `LINK`: **1-to-N multi-link posts** (`PostLinkEntity`) with optional per-link captions, auto-prepends `https://`, extracts domain badges, stacked clickable domain cards, and opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
-  - `TEXT`: Lightweight native Compose Markdown renderer with **8-line feed collapse** (`Show more` / `Show less`), zero WebView overhead.
+  - `TEXT`: Lightweight native Compose Markdown renderer inside a distinct darker nested card (`#090B0E` with `1.dp` border inside feed cards) — tap inside to expand/collapse inline, tap outer card for detail, zero WebView overhead.
 - **Universal Swipe Mode (`SwipePostsScreen`):** Vertical TikTok/Reels-style pager respecting active community/flair/search filters with quick-filter chips (`All`, `Videos`, `Photos`, `Links/Text`), auto-play/auto-release videos, horizontal carousel swiping, reader cards for links/text, and quick actions.
 - **Rich Markdown & Timestamped Notes:**
   - Renders `# H1`, `## H2`, `### H3`, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `code` ``, **pipe-delimited tables** (bordered Material 3 dark-mode tables with horizontal scroll), **`> ` blockquotes**, bullet lists (`- `), numbered lists (`1. `), checklists (`- [ ]` / `- [x]`), inline **`[Link Text](https://...)` links**, and auto-detected `http://` / `https://` links.
@@ -52,7 +52,24 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.6.1)
+## Version History (v1.0 → v1.6.2)
+
+### v1.6.2 (`versionCode = 9`) — Seamless Video Handoff, Interactive Seek Bar, Darker Text Cards, Scroll Retention, Markdown Upgrades & Media Info Sheet
+- **Root-Cause Fix: Seamless Video Playback Continuity (Feed ↔ PostDetail ↔ Back):**
+  - Fixed `AndroidView.onRelease` lifecycle race in `InlineVideoPlayerBox` and `FullscreenPlayerScreen` by explicitly detaching only the exiting view's `TextureView` (`clearVideoTextureView`) and binding the entering view (`setVideoTextureView`) on the shared `AppContainer` `ExoPlayer`.
+  - Eliminated the back-navigation scroll reset race that previously caused off-screen cleanup to kill playback when returning from `PostDetailScreen`.
+- **Interactive Video Progress Bar (`HairlineVideoProgressBar`):** Kept the sleek `3.dp` hairline visual bar (`5.dp` while scrubbing) with an optional thumb dot, wrapped in a **`28.dp` tall touch hitbox** supporting direct **tap-to-seek** and **drag-to-seek** across inline, detail, fullscreen, and swipe players.
+- **Distinct Darker Text Box for Tap-to-Expand (`PostCard`):** Removed `"Show more"` / `"Show less"` buttons on `TEXT` posts and placed the body inside a nested `#090B0E` surface container (`1.dp` border). Tapping inside expands/collapses inline; tapping the outer card opens `PostDetailScreen`.
+- **Preserve Scroll Position & View Mode on Back Navigation:** Hoisted `LazyListState`, `LazyStaggeredGridState`, and `isGridView` into `HomeFeedViewModel`, `CommunityDetailViewModel`, and `SavedViewModel` so pressing Back returns to the exact scroll offset and grid/list state.
+- **Clickable Community Pill (`PostDetailScreen`):** Tapping `r/Community` at the top of `PostDetailScreen` navigates directly to `CommunityDetailScreen`.
+- **Markdown Table Sizing, Nested Formatting, Dividers & Inline Titles:**
+  - Pipe-delimited Markdown tables render with balanced horizontal-scrolling columns (`widthIn(min = 88.dp, max = 220.dp)`) in **both** `PostCard` and `PostDetailScreen`.
+  - Replaced regex inline parsing with a recursive character scanner supporting **nested inline formatting** (e.g., `` **`print()`** ``, `***bold italic***`, `**bold ~~strike~~**`) and standalone `---` / `***` / `___` lines as Material 3 `HorizontalDivider`s.
+  - Added `MarkdownTitleText` for inline formatting (bold, italic, strikethrough, code — no `#` block headings) in post titles across `PostCard`, `PostDetailScreen`, and `SwipePostsScreen`.
+- **Cursor Visibility Fix (`MarkdownOutlinedTextField`):** Measured inner viewport height and animated `innerScrollState` alongside `BringIntoViewRequester` so the active cursor line always remains visible above the keyboard and `MarkdownToolbar` inside constrained editor heights.
+- **Offline Media Info Bottom Sheet (`MediaInfoBottomSheet`):** Added an Info (`ⓘ`) button in `PostDetailScreen` and `"Media Info"` in post overflow menus showing offline-extracted Resolution & Quality label (`1920 × 1080 (1080p)`, `1080 × 1920 (1080p Portrait)`), File Size, Duration, MIME Type, selectable SHA-256 fingerprint, and Date Added.
+- **Review Build Setting:** `FLAG_SECURE` is temporarily disabled in `v1.6.2` (`MainActivity`, `ShareReceiverActivity`, and Settings status subtitle) per user request.
+- Room database schema unchanged at **v9** (all existing user data preserved).
 
 ### v1.6.1 (`versionCode = 8`) — Fullscreen Fix, Markdown Tables, Multi-Link Posts & Masonry Grid
 - **Fullscreen Black Video Frame Fix:** Added `res/layout/vault_player_view.xml` with `app:surface_type="texture_view"`, switched `InlineVideoPlayerBox` and `FullscreenPlayerScreen` to inflate it, and explicitly rebound `TextureView` on fullscreen entry so video frames render immediately alongside audio.
@@ -175,7 +192,7 @@ app/src/main/java/com/localvault/app/
 │   └── storage/           # MediaStorageManager, ThumbnailGenerator, OriginalFileDeleter, UrlMetadataParser, FormatUtils
 ├── di/                    # AppContainer (manual DI)
 └── ui/
-    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, BulkSelectionComponents, MediaThumbnailGrid, MediaCarousel, VideoPlayer, VideoGestureOverlay, PinPad
+    ├── components/        # PostCard, MarkdownText, MarkdownToolbar, MediaInfoBottomSheet, BulkSelectionComponents, MediaThumbnailGrid, MediaCarousel, VideoPlayer, VideoGestureOverlay, PinPad
     ├── navigation/        # LocalVaultApp NavHost & compact 4-item bottom bar
     ├── screens/
     │   ├── communities/   # CommunitiesScreen, CommunityDetailScreen
@@ -208,7 +225,7 @@ app/src/main/java/com/localvault/app/
 ```
 Includes unit tests for:
 - `FormatUtilsTest` (4 tests — duration, relative time, formatting, hash/UUID filename filtering)
-- `MarkdownParserTest` (6 tests — headings, bold/italic/strikethrough/code, lists, checklists, tables, quotes, inline `[text](url)` & bare links, toolbar helpers)
+- `MarkdownParserTest` (7 tests — headings, bold/italic/strikethrough/code, nested formatting, `---` dividers, inline titles, lists, checklists, tables, quotes, inline `[text](url)` & bare links, toolbar helpers)
 - `PinCryptoTest` (3 tests — PBKDF2 hashing, verification, validation)
 - `UrlMetadataParserTest` (4 tests — `https://` auto-prepend, domain extraction, safe schemes, shared text parsing)
 

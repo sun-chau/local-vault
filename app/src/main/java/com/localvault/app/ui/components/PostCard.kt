@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
@@ -75,6 +76,7 @@ import com.localvault.app.ui.theme.VaultGreen
 import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultSurfaceVariant
+import com.localvault.app.ui.theme.VaultTextBoxBackground
 import com.localvault.app.ui.theme.VaultTextMuted
 import com.localvault.app.ui.theme.VaultTextPrimary
 import com.localvault.app.ui.theme.VaultTextSecondary
@@ -109,13 +111,13 @@ fun PostCard(
     onSaveToDevice: (() -> Unit)? = null,
     onSaveCurrentImage: ((media: PostMediaEntity, index: Int) -> Unit)? = null,
     onSaveAllImagesAsZip: ((items: List<PostMediaEntity>) -> Unit)? = null,
+    onShowMediaInfo: (() -> Unit)? = null,
     onCommunityClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
     var textExpanded by remember(post.id) { mutableStateOf(false) }
-    var textHasOverflow by remember(post.id) { mutableStateOf(false) }
     val carouselState = rememberPagerState(pageCount = { mediaItems.size.coerceAtLeast(1) })
     val isMultiPhoto = post.postType == PostType.IMAGE && mediaItems.size > 1
     val communityAvatarFile = remember(post.communityAvatarPath) {
@@ -207,8 +209,8 @@ fun PostCard(
             if (post.title.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Title
-                Text(
+                // Title (supports inline Markdown without # headings)
+                MarkdownTitleText(
                     text = post.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
@@ -411,40 +413,24 @@ fun PostCard(
 
                 PostType.TEXT -> {
                     if (!post.bodyText.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(5.dp))
-                        MarkdownText(
-                            text = post.bodyText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = VaultTextSecondary,
-                            maxLines = if (textExpanded) Int.MAX_VALUE else 8,
-                            overflow = TextOverflow.Ellipsis,
-                            onTextLayout = { layoutResult ->
-                                if (!textExpanded) {
-                                    textHasOverflow = layoutResult.hasVisualOverflow
-                                }
-                            },
+                        Spacer(modifier = Modifier.height(7.dp))
+                        Surface(
+                            color = VaultTextBoxBackground,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VaultSurfaceVariant),
                             modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
                                 .animateContentSize()
-                                .clickable {
-                                    if (textHasOverflow || textExpanded) {
-                                        textExpanded = !textExpanded
-                                    } else {
-                                        onOpenDetail()
-                                    }
-                                },
-                        )
-                        if (textHasOverflow || textExpanded) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (textExpanded) "Show less" else "Show more",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    color = VaultPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { textExpanded = !textExpanded }
-                                    .padding(vertical = 2.dp),
+                                .clickable { textExpanded = !textExpanded },
+                        ) {
+                            MarkdownText(
+                                text = post.bodyText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextSecondary,
+                                maxLines = if (textExpanded) Int.MAX_VALUE else 8,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
                     }
@@ -566,6 +552,18 @@ fun PostCard(
                                 onClick = {
                                     menuExpanded = false
                                     onTrimVideo()
+                                },
+                            )
+                        }
+                        if (onShowMediaInfo != null) {
+                            DropdownMenuItem(
+                                text = { Text("Media Info") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onShowMediaInfo()
                                 },
                             )
                         }

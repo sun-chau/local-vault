@@ -1,7 +1,6 @@
 package com.localvault.app
 
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
@@ -22,10 +21,7 @@ import com.localvault.app.ui.theme.VaultBackground
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE,
-        )
+        // FLAG_SECURE intentionally disabled for v1.6.2 review build per user request
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 

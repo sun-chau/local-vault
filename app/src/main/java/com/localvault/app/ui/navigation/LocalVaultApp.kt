@@ -356,6 +356,7 @@ fun LocalVaultApp(appContainer: AppContainer) {
                     sharedVideoController = appContainer.sharedVideoController,
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate(Routes.createPost(editPostId = id)) },
+                    onOpenCommunity = { id -> navController.navigate(Routes.communityDetail(id)) },
                     onTrimVideo = { id -> navController.navigate(Routes.trimVideo(id)) },
                     mediaExporter = mediaExporter,
                     onOpenFullscreen = { id, pos, speed, muted ->

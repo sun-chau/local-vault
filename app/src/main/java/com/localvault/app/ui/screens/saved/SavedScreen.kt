@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Bookmarks
@@ -64,6 +65,7 @@ import com.localvault.app.ui.components.BulkSelectionTopBar
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
+import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.MediaThumbnailGrid
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.VaultMediaExporter
@@ -83,6 +85,16 @@ import kotlinx.coroutines.launch
 class SavedViewModel(
     private val repository: VaultRepository,
 ) : ViewModel() {
+    val listState = LazyListState()
+    val gridState = LazyStaggeredGridState()
+
+    private val _isGridView = MutableStateFlow(false)
+    val isGridView: StateFlow<Boolean> = _isGridView.asStateFlow()
+
+    fun toggleGridView() {
+        _isGridView.value = !_isGridView.value
+    }
+
     private val _onlyUnwatched = MutableStateFlow(true)
     val onlyUnwatched: StateFlow<Boolean> = _onlyUnwatched.asStateFlow()
 
@@ -187,7 +199,9 @@ fun SavedScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val listState = rememberLazyListState()
+    val listState = viewModel.listState
+    val gridState = viewModel.gridState
+    val isGridView by viewModel.isGridView.collectAsState()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val onlyUnwatched by viewModel.onlyUnwatched.collectAsState()
@@ -198,11 +212,11 @@ fun SavedScreen(
     val communities by viewModel.communities.collectAsState()
     val flairs by viewModel.flairs.collectAsState()
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
-    var isGridView by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
 
     BackHandler(enabled = selectionMode) {
@@ -281,7 +295,7 @@ fun SavedScreen(
                     IconButton(
                         onClick = {
                             videoController.stopAndRelease()
-                            isGridView = !isGridView
+                            viewModel.toggleGridView()
                         },
                     ) {
                         Icon(
@@ -372,6 +386,7 @@ fun SavedScreen(
                     resolveMediaFile = viewModel::resolveMediaFile,
                     selectionMode = selectionMode,
                     selectedIds = selectedIds,
+                    gridState = gridState,
                     onPostClick = { post ->
                         if (selectionMode) {
                             selectedIds = if (post.id in selectedIds) selectedIds - post.id else selectedIds + post.id
@@ -453,6 +468,7 @@ fun SavedScreen(
                             onSaveAllImagesAsZip = { items ->
                                 mediaExporter.saveGalleryZip(post.title, items)
                             },
+                            onShowMediaInfo = { pendingMediaInfo = post },
                             onCommunityClick = {
                                 videoController.stopAndRelease()
                                 onOpenCommunity(post.communityId)
@@ -462,6 +478,18 @@ fun SavedScreen(
                 }
             }
         }
+    }
+
+    pendingMediaInfo?.let { post ->
+        val postMedia = remember(post.id, mediaMap) {
+            viewModel.effectiveMediaList(post, mediaMap)
+        }
+        MediaInfoBottomSheet(
+            post = post,
+            mediaItems = postMedia,
+            resolveMediaFile = viewModel::resolveMediaFile,
+            onDismiss = { pendingMediaInfo = null },
+        )
     }
 
     pendingDelete?.let { post ->

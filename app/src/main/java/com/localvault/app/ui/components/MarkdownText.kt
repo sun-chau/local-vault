@@ -58,6 +58,7 @@ sealed class MarkdownBlock {
     data class TextBlock(val raw: String) : MarkdownBlock()
     data class QuoteBlock(val raw: String) : MarkdownBlock()
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    data object DividerBlock : MarkdownBlock()
 }
 
 object MarkdownFormatter {
@@ -65,17 +66,15 @@ object MarkdownFormatter {
     private val HEADING_2 = Regex("""^##\s+(.*)$""")
     private val HEADING_1 = Regex("""^#\s+(.*)$""")
     private val QUOTE_LINE = Regex("""^>\s?(.*)$""")
+    private val HORIZONTAL_RULE = Regex("""^\s*([-*_])(?:\s*\1){2,}\s*$""")
     private val CHECKLIST_UNCHECKED = Regex("""^(\s*)[-*]\s+\[\s]\s+(.*)$""")
     private val CHECKLIST_CHECKED = Regex("""^(\s*)[-*]\s+\[[xX]]\s+(.*)$""")
     private val NUMBERED_LIST = Regex("""^(\s*)(\d+)\.\s+(.*)$""")
     private val BULLET_LIST = Regex("""^(\s*)[-*]\s+(.*)$""")
     private val TABLE_SEPARATOR = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$""")
 
-    // Group 1: `code`, 2: **bold**, 3: ~~strike~~, 4: *italic*, 5: [text](url), 6: bare http/https URL
-    private val INLINE_TOKEN_REGEX = Regex(
-        pattern = """(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(\[[^\]\n]+]\((https?://[^)\s]+)\))|(https?://[^\s<>"{}|\\^`\[\]]+)""",
-        option = RegexOption.IGNORE_CASE,
-    )
+    private val BARE_URL_REGEX = Regex("""^https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
+    private val MD_LINK_REGEX = Regex("""^\[([^\]\n]+)]\((https?://[^)\s]+)\)""", RegexOption.IGNORE_CASE)
     private val TRAILING_URL_PUNCT = setOf('.', ',', ';', ':', ')', ']', '!', '?')
 
     fun parseBlocks(rawText: String): List<MarkdownBlock> {
@@ -125,6 +124,14 @@ object MarkdownFormatter {
                     blocks.add(MarkdownBlock.TableBlock(headers = headers, rows = rows))
                     continue
                 }
+            }
+
+            if (HORIZONTAL_RULE.matches(line)) {
+                flushText()
+                flushQuote()
+                blocks.add(MarkdownBlock.DividerBlock)
+                i++
+                continue
             }
 
             val quoteMatch = QUOTE_LINE.matchEntire(line)
@@ -262,21 +269,38 @@ object MarkdownFormatter {
         }
     }
 
+    /**
+     * Parses only inline Markdown (**bold**, *italic*, ~~strikethrough~~, `code`) for titles
+     * without block headings, lists, or links.
+     */
+    fun toInlineAnnotatedString(
+        rawText: String,
+        codeBackground: Color = VaultSurfaceHighest,
+    ): AnnotatedString = buildAnnotatedString {
+        appendInlineTokens(
+            text = rawText,
+            linkColor = VaultPrimary,
+            codeBackground = codeBackground,
+            onUrlClick = null,
+            allowLinks = false,
+        )
+    }
+
     private fun AnnotatedString.Builder.appendInlineTokens(
-        line: String,
+        text: String,
         linkColor: Color,
         codeBackground: Color,
         onUrlClick: ((String) -> Unit)?,
+        allowLinks: Boolean = true,
     ) {
-        var cursor = 0
-        for (match in INLINE_TOKEN_REGEX.findAll(line)) {
-            if (match.range.first > cursor) {
-                append(line.substring(cursor, match.range.first))
-            }
-            val token = match.value
-            when {
-                match.groups[1] != null -> {
-                    val code = token.substring(1, token.length - 1)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            // 1. Inline code: `code`
+            if (text[i] == '`') {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1 && !text.substring(i + 1, end).contains('\n')) {
+                    val code = text.substring(i + 1, end)
                     pushStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
@@ -285,56 +309,152 @@ object MarkdownFormatter {
                     )
                     append(" $code ")
                     pop()
+                    i = end + 1
+                    continue
                 }
+            }
 
-                match.groups[2] != null -> {
-                    val inner = token.substring(2, token.length - 2)
+            // 2. Bold + Italic: ***text***
+            if (i + 2 < n && text[i] == '*' && text[i + 1] == '*' && text[i + 2] == '*') {
+                val end = findClosingDelimiter(text, "***", i + 3)
+                if (end > i + 3) {
+                    val inner = text.substring(i + 3, end)
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                    appendInlineTokens(inner, linkColor, codeBackground, onUrlClick, allowLinks)
+                    pop()
+                    i = end + 3
+                    continue
+                }
+            }
+
+            // 3. Bold: **text** (supports nested `code`, *italic*, ~~strike~~)
+            if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
+                val end = findClosingDelimiter(text, "**", i + 2)
+                if (end > i + 2) {
+                    val inner = text.substring(i + 2, end)
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append(inner)
+                    appendInlineTokens(inner, linkColor, codeBackground, onUrlClick, allowLinks)
                     pop()
+                    i = end + 2
+                    continue
                 }
+            }
 
-                match.groups[3] != null -> {
-                    val inner = token.substring(2, token.length - 2)
+            // 4. Strikethrough: ~~text~~ (supports nested inline formatting)
+            if (i + 1 < n && text[i] == '~' && text[i + 1] == '~') {
+                val end = findClosingDelimiter(text, "~~", i + 2)
+                if (end > i + 2) {
+                    val inner = text.substring(i + 2, end)
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    append(inner)
+                    appendInlineTokens(inner, linkColor, codeBackground, onUrlClick, allowLinks)
                     pop()
+                    i = end + 2
+                    continue
                 }
+            }
 
-                match.groups[4] != null -> {
-                    val inner = token.substring(1, token.length - 1)
+            // 5. Italic: *text* (supports nested `code`, **bold**, ~~strike~~)
+            if (text[i] == '*' && (i + 1 >= n || text[i + 1] != '*')) {
+                val end = findClosingSingleAsterisk(text, i + 1)
+                if (end > i + 1) {
+                    val inner = text.substring(i + 1, end)
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(inner)
+                    appendInlineTokens(inner, linkColor, codeBackground, onUrlClick, allowLinks)
                     pop()
+                    i = end + 1
+                    continue
                 }
+            }
 
-                match.groups[5] != null -> {
-                    // [Link Text](https://...)
-                    val label = token.substringAfter('[').substringBefore("](")
-                    val targetUrl = match.groups[6]?.value.orEmpty()
+            // 6. Markdown link: [label](https://...)
+            if (allowLinks && text[i] == '[') {
+                val linkMatch = MD_LINK_REGEX.find(text.substring(i))
+                if (linkMatch != null) {
+                    val label = linkMatch.groupValues[1]
+                    val targetUrl = linkMatch.groupValues[2]
                     if (UrlMetadataParser.isSafeHttpUrl(targetUrl)) {
                         pushUrlAnnotation(targetUrl, label, linkColor, onUrlClick)
                     } else {
                         append(label)
                     }
+                    i += linkMatch.value.length
+                    continue
                 }
+            }
 
-                match.groups[7] != null -> {
-                    val cleanUrl = token.trimEnd { it in TRAILING_URL_PUNCT }
-                    val trailing = token.substring(cleanUrl.length)
+            // 7. Bare URL: http:// or https://
+            if (allowLinks && (text.startsWith("http://", i, ignoreCase = true) ||
+                    text.startsWith("https://", i, ignoreCase = true))
+            ) {
+                val urlMatch = BARE_URL_REGEX.find(text.substring(i))
+                if (urlMatch != null) {
+                    val rawUrl = urlMatch.value
+                    val cleanUrl = rawUrl.trimEnd { it in TRAILING_URL_PUNCT }
+                    val trailing = rawUrl.substring(cleanUrl.length)
                     if (UrlMetadataParser.isSafeHttpUrl(cleanUrl)) {
                         pushUrlAnnotation(cleanUrl, cleanUrl, linkColor, onUrlClick)
                         if (trailing.isNotEmpty()) append(trailing)
                     } else {
-                        append(token)
+                        append(rawUrl)
                     }
+                    i += rawUrl.length
+                    continue
                 }
             }
-            cursor = match.range.last + 1
+
+            append(text[i])
+            i++
         }
-        if (cursor < line.length) {
-            append(line.substring(cursor))
+    }
+
+    private fun findClosingDelimiter(text: String, delimiter: String, fromIndex: Int): Int {
+        var idx = fromIndex
+        val n = text.length
+        while (idx <= n - delimiter.length) {
+            val ch = text[idx]
+            if (ch == '\n') return -1
+            if (ch == '`') {
+                val closeCode = text.indexOf('`', idx + 1)
+                if (closeCode > idx) {
+                    idx = closeCode + 1
+                    continue
+                }
+            }
+            if (text.startsWith(delimiter, idx)) {
+                return idx
+            }
+            idx++
         }
+        return -1
+    }
+
+    private fun findClosingSingleAsterisk(text: String, fromIndex: Int): Int {
+        var idx = fromIndex
+        val n = text.length
+        while (idx < n) {
+            val ch = text[idx]
+            if (ch == '\n') return -1
+            if (ch == '`') {
+                val closeCode = text.indexOf('`', idx + 1)
+                if (closeCode > idx) {
+                    idx = closeCode + 1
+                    continue
+                }
+            }
+            if (ch == '*') {
+                // Skip **bold** pairs inside *italic*
+                if (idx + 1 < n && text[idx + 1] == '*') {
+                    val closeBold = findClosingDelimiter(text, "**", idx + 2)
+                    if (closeBold > idx + 2) {
+                        idx = closeBold + 2
+                        continue
+                    }
+                }
+                return idx
+            }
+            idx++
+        }
+        return -1
     }
 
     private fun AnnotatedString.Builder.pushUrlAnnotation(
@@ -391,13 +511,15 @@ fun MarkdownText(
         }
     }
 
-    // Use rich multi-block rendering (tables, styled quote bars) when unrestricted by maxLines
-    val blocks = remember(text, maxLines) {
-        if (maxLines == Int.MAX_VALUE) MarkdownFormatter.parseBlocks(text) else emptyList()
+    // Use rich multi-block rendering (tables, dividers, styled quote bars) whenever present
+    val blocks = remember(text) {
+        MarkdownFormatter.parseBlocks(text)
     }
-    val hasRichBlocks = blocks.any { it is MarkdownBlock.TableBlock || it is MarkdownBlock.QuoteBlock }
+    val hasRichBlocks = blocks.any {
+        it is MarkdownBlock.TableBlock || it is MarkdownBlock.QuoteBlock || it is MarkdownBlock.DividerBlock
+    }
 
-    if (maxLines == Int.MAX_VALUE && hasRichBlocks) {
+    if (hasRichBlocks) {
         Column(
             modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -412,9 +534,19 @@ fun MarkdownText(
                             Text(
                                 text = annotated,
                                 style = resolvedStyle,
+                                maxLines = maxLines,
+                                overflow = overflow,
                                 onTextLayout = onTextLayout,
                             )
                         }
+                    }
+
+                    is MarkdownBlock.DividerBlock -> {
+                        HorizontalDivider(
+                            color = VaultBorder,
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
                     }
 
                     is MarkdownBlock.QuoteBlock -> {
@@ -475,6 +607,32 @@ fun MarkdownText(
     }
 }
 
+/**
+ * Renders inline Markdown (**bold**, *italic*, ~~strikethrough~~, `code`) in post titles
+ * without block headings, lists, or clickable URLs.
+ */
+@Composable
+fun MarkdownTitleText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    val resolvedStyle = if (color != Color.Unspecified) style.copy(color = color) else style
+    val annotated = remember(text) {
+        MarkdownFormatter.toInlineAnnotatedString(text)
+    }
+    Text(
+        text = annotated,
+        modifier = modifier,
+        style = resolvedStyle,
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
 @Composable
 private fun MarkdownTableView(
     headers: List<String>,
@@ -507,7 +665,7 @@ private fun MarkdownTableView(
                             text = cellAnnotated,
                             style = textStyle.copy(fontWeight = FontWeight.Bold),
                             modifier = Modifier
-                                .widthIn(min = 96.dp, max = 220.dp)
+                                .widthIn(min = 88.dp, max = 220.dp)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
@@ -527,7 +685,7 @@ private fun MarkdownTableView(
                                 text = cellAnnotated,
                                 style = textStyle,
                                 modifier = Modifier
-                                    .widthIn(min = 96.dp, max = 220.dp)
+                                    .widthIn(min = 88.dp, max = 220.dp)
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }

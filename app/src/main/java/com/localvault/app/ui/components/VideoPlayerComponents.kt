@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -504,6 +505,19 @@ fun InlineVideoPlayerBox(
             val effectiveDuration = playbackState.durationMs.coerceAtLeast(durationMs).coerceAtLeast(1L)
             val progress = (playbackState.positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
 
+            var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+            // Cleanly claim TextureView surface on handoff (Feed <-> PostDetail <-> Fullscreen)
+            LaunchedEffect(activePlayer, playerViewRef) {
+                val view = playerViewRef ?: return@LaunchedEffect
+                if (view.player !== activePlayer) {
+                    view.player = activePlayer
+                }
+                (view.videoSurfaceView as? TextureView)?.let { tv ->
+                    activePlayer?.setVideoTextureView(tv)
+                }
+            }
+
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -520,14 +534,24 @@ fun InlineVideoPlayerBox(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         player = activePlayer
+                        playerViewRef = this
                     }
                 },
                 update = { view ->
+                    playerViewRef = view
                     if (view.player !== activePlayer) {
                         view.player = activePlayer
                     }
                 },
                 onRelease = { view ->
+                    if (playerViewRef === view) {
+                        playerViewRef = null
+                    }
+                    // Safely detach only this view's TextureView so a newly entered screen keeps its surface!
+                    val tv = view.videoSurfaceView as? TextureView
+                    if (tv != null) {
+                        runCatching { activePlayer?.clearVideoTextureView(tv) }
+                    }
                     view.player = null
                 },
             )
@@ -717,10 +741,18 @@ fun InlineVideoPlayerBox(
                 }
             }
 
-            // Minimalist 2.5.dp hairline progress bar pinned to very bottom edge
+            // Sleek interactive 3.dp hairline progress bar inside 28.dp tap+drag touch hitbox
             HairlineVideoProgressBar(
                 progress = progress,
                 isScrubbing = isScrubbing,
+                durationMs = effectiveDuration,
+                showThumb = controlsVisible,
+                onSeekLive = { target -> controller.seekTo(target) },
+                onSeekFinished = { target ->
+                    controller.seekTo(target)
+                    controller.persistCurrent(completed = false)
+                },
+                onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

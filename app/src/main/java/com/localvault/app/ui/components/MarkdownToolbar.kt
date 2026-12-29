@@ -29,6 +29,7 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,6 +40,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -313,19 +315,44 @@ fun MarkdownOutlinedTextField(
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val innerScrollState = rememberScrollState()
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var innerViewportHeightPx by remember { mutableIntStateOf(0) }
     var isFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(value.selection, value.text, isFocused) {
+    LaunchedEffect(value.selection, value.text, isFocused, textLayoutResult, innerViewportHeightPx) {
         if (isFocused) {
             val layout = textLayoutResult ?: return@LaunchedEffect
             delay(50)
             val cursorOffset = value.selection.end.coerceIn(0, layout.layoutInput.text.length)
             val cursorRect = layout.getCursorRect(cursorOffset)
+
+            // 1. Scroll the inner text field viewport so the active cursor line is visible inside constrained heights
+            if (innerViewportHeightPx > 0 && innerScrollState.maxValue > 0) {
+                val margin = 28f
+                val visibleTop = innerScrollState.value.toFloat()
+                val visibleBottom = visibleTop + innerViewportHeightPx.toFloat()
+                val targetScroll = when {
+                    cursorRect.bottom + margin > visibleBottom ->
+                        (cursorRect.bottom + margin - innerViewportHeightPx).toInt()
+                    cursorRect.top - margin < visibleTop ->
+                        (cursorRect.top - margin).toInt()
+                    else -> null
+                }
+                if (targetScroll != null) {
+                    runCatching {
+                        innerScrollState.animateScrollTo(targetScroll.coerceIn(0, innerScrollState.maxValue))
+                    }
+                }
+            }
+
+            // 2. Scroll the outer container so the active cursor line stays above the keyboard + Markdown toolbar
+            val scrolledOffset = innerScrollState.value.toFloat()
+            val visibleTopInField = (cursorRect.top - scrolledOffset - 24f).coerceAtLeast(0f)
+            val visibleBottomInField = (cursorRect.bottom - scrolledOffset + extraBottomPaddingPx).coerceAtLeast(visibleTopInField + 24f)
             val paddedRect = Rect(
                 left = cursorRect.left,
-                top = (cursorRect.top - 24f).coerceAtLeast(0f),
+                top = visibleTopInField,
                 right = cursorRect.right,
-                bottom = cursorRect.bottom + extraBottomPaddingPx,
+                bottom = visibleBottomInField,
             )
             runCatching { bringIntoViewRequester.bringIntoView(paddedRect) }
         }
@@ -351,7 +378,11 @@ fun MarkdownOutlinedTextField(
             OutlinedTextFieldDefaults.DecorationBox(
                 value = value.text,
                 innerTextField = {
-                    Box(modifier = Modifier.verticalScroll(innerScrollState)) {
+                    Box(
+                        modifier = Modifier
+                            .onSizeChanged { innerViewportHeightPx = it.height }
+                            .verticalScroll(innerScrollState),
+                    ) {
                         innerTextField()
                     }
                 },
