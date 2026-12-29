@@ -421,6 +421,35 @@ class MediaStorageManager(
         relativeThumbPath
     }
 
+    /**
+     * Regenerates the default thumbnail (min(1s, duration/4)) for a stored video,
+     * overwriting its existing vault_thumbs/<uuid>.jpg (or creating one if missing).
+     */
+    suspend fun resetVideoThumbnailToDefault(
+        relativeVideoPath: String?,
+        existingThumbnailPath: String?,
+    ): String = withContext(Dispatchers.IO) {
+        ensureDirectories()
+        val videoFile = resolveRelativePath(relativeVideoPath)
+            ?: throw IOException("Video file path is invalid.")
+        if (!videoFile.exists() || !videoFile.isFile) {
+            throw IOException("Saved video file no longer exists.")
+        }
+        val relativeThumbPath = existingThumbnailPath
+            ?.takeIf { it.isNotBlank() && resolveRelativePath(it) != null }
+            ?: "$THUMBS_DIR_NAME/${UUID.randomUUID()}.jpg"
+        val destThumb = resolveRelativePath(relativeThumbPath)
+            ?: throw IOException("Thumbnail path is invalid.")
+        val previousMtime = if (destThumb.exists()) destThumb.lastModified() else 0L
+        val meta = thumbnailGenerator.extractMetadataAndThumbnail(videoFile, destThumb)
+        if (!meta.thumbnailCreated) {
+            throw IOException("Unable to regenerate default video thumbnail.")
+        }
+        val bumpedMtime = maxOf(System.currentTimeMillis(), previousMtime + 1L)
+        runCatching { destThumb.setLastModified(bumpedMtime) }
+        relativeThumbPath
+    }
+
     private fun computeFileSha256(file: File): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { inStream ->

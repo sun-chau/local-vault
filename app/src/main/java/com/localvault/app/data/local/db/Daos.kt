@@ -21,7 +21,8 @@ interface CommunityDao {
             c.isPinned,
             c.createdAt,
             COUNT(p.id) AS postCount,
-            COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND p.isWatched = 0 THEN 1 ELSE 0 END), 0) AS unwatchedCount
+            COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND p.isWatched = 0 THEN 1 ELSE 0 END), 0) AS unwatchedCount,
+            COALESCE(MAX(p.createdAt), c.createdAt) AS lastActivityAt
         FROM communities c
         LEFT JOIN posts p ON p.communityId = c.id AND p.isDraft = 0 AND p.deletedAt IS NULL
         WHERE (:decoyOnly = 0 OR c.isDecoyVisible = 1)
@@ -325,6 +326,14 @@ interface PostDao {
         """,
     )
     suspend fun getTrashedPostIds(decoyOnly: Boolean): List<Long>
+
+    @Query(
+        """
+        SELECT id FROM posts
+        WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoffEpochMs
+        """,
+    )
+    suspend fun getExpiredTrashedPostIds(cutoffEpochMs: Long): List<Long>
 
     @Query("SELECT * FROM posts")
     suspend fun getAll(): List<PostEntity>

@@ -44,6 +44,7 @@ data class CommunityWithStats(
     val createdAt: Long,
     val postCount: Int,
     val unwatchedCount: Int,
+    val lastActivityAt: Long = 0L,
 )
 
 data class MediaPaths(

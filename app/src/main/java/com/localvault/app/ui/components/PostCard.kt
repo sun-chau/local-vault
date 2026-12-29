@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -112,6 +114,8 @@ fun PostCard(
     onToggleBookmarked: () -> Unit,
     onTogglePinned: (() -> Unit)? = null,
     onTrimVideo: (() -> Unit)? = null,
+    onResetThumbnail: (() -> Unit)? = null,
+    onMoveToCommunity: (() -> Unit)? = null,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
@@ -566,6 +570,30 @@ fun PostCard(
                                 onClick = {
                                     menuExpanded = false
                                     onTrimVideo()
+                                },
+                            )
+                        }
+                        if (post.postType == PostType.VIDEO && onResetThumbnail != null) {
+                            DropdownMenuItem(
+                                text = { Text("Reset Thumbnail") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onResetThumbnail()
+                                },
+                            )
+                        }
+                        if (onMoveToCommunity != null) {
+                            DropdownMenuItem(
+                                text = { Text("Move to Community") },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onMoveToCommunity()
                                 },
                             )
                         }

@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.StorageBreakdown
+import com.localvault.app.data.local.db.TrashAutoEmptyOption
 import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.MergeImportSummary
 import com.localvault.app.data.repository.VaultRepository
@@ -118,6 +119,23 @@ class SettingsViewModel(
     val trashedCount: StateFlow<Int> = MutableStateFlow(0).also { flow ->
         viewModelScope.launch {
             vaultRepository.observeTrashedPosts().collect { flow.value = it.size }
+        }
+    }
+
+    private val _trashAutoEmptyOption = MutableStateFlow(vaultRepository.getTrashAutoEmptyOption())
+    val trashAutoEmptyOption: StateFlow<TrashAutoEmptyOption> = _trashAutoEmptyOption.asStateFlow()
+
+    fun setTrashAutoEmptyOption(option: TrashAutoEmptyOption, onPurged: (Int) -> Unit) {
+        vaultRepository.setTrashAutoEmptyOption(option)
+        _trashAutoEmptyOption.value = option
+        if (option != TrashAutoEmptyOption.NEVER) {
+            viewModelScope.launch {
+                val removed = vaultRepository.purgeExpiredTrashIfEnabled()
+                if (removed > 0) {
+                    refreshStorage()
+                    onPurged(removed)
+                }
+            }
         }
     }
 
@@ -229,6 +247,7 @@ fun SettingsScreen(
     val storageStats by viewModel.storageStats.collectAsState()
     val storageBreakdown by viewModel.storageBreakdown.collectAsState()
     val trashedCount by viewModel.trashedCount.collectAsState()
+    val trashAutoEmptyOption by viewModel.trashAutoEmptyOption.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
     val busyMessage by viewModel.busyMessage.collectAsState()
 
@@ -238,6 +257,7 @@ fun SettingsScreen(
     var showDecoyPinDialog by remember { mutableStateOf(false) }
     var showDisguiseDialog by remember { mutableStateOf(false) }
     var showTimeoutDialog by remember { mutableStateOf(false) }
+    var showTrashAutoEmptyDialog by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingReplaceUri by remember { mutableStateOf<Uri?>(null) }
     var mergeResultSummary by remember { mutableStateOf<MergeImportSummary?>(null) }
@@ -397,7 +417,7 @@ fun SettingsScreen(
                     SettingsRow(
                         icon = Icons.Rounded.Lock,
                         title = "Lock Vault Now",
-                        subtitle = "FLAG_SECURE disabled in this build",
+                        subtitle = "FLAG_SECURE is active to block screenshots & previews",
                         onClick = { viewModel.appLockManager.lockNow() },
                     )
                     if (!isDecoyMode) {
@@ -476,6 +496,15 @@ fun SettingsScreen(
                                 "$trashedCount item(s) waiting in Trash"
                             },
                             onClick = onOpenTrash,
+                        )
+
+                        HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
+
+                        SettingsRow(
+                            icon = Icons.Rounded.Timer,
+                            title = "Auto-Delete Trash",
+                            subtitle = trashAutoEmptyOption.label,
+                            onClick = { showTrashAutoEmptyDialog = true },
                         )
 
                         HorizontalDivider(color = VaultBorder.copy(alpha = 0.5f))
@@ -661,6 +690,61 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showTimeoutDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showTrashAutoEmptyDialog) {
+        AlertDialog(
+            onDismissRequest = { showTrashAutoEmptyDialog = false },
+            containerColor = VaultSurface,
+            title = { Text("Auto-Delete Trash", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Permanently deletes trashed posts and their saved files automatically on app startup once expired.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultTextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TrashAutoEmptyOption.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.setTrashAutoEmptyOption(option) { removed ->
+                                        Toast.makeText(
+                                            context,
+                                            "Auto-deleted $removed expired item(s) from Trash.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    showTrashAutoEmptyDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = trashAutoEmptyOption == option,
+                                onClick = {
+                                    viewModel.setTrashAutoEmptyOption(option) { removed ->
+                                        Toast.makeText(
+                                            context,
+                                            "Auto-deleted $removed expired item(s) from Trash.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    showTrashAutoEmptyDialog = false
+                                },
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrashAutoEmptyDialog = false }) { Text("Close") }
             },
         )
     }

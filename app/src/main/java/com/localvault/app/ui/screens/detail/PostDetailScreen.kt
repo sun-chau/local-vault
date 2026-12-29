@@ -37,6 +37,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -96,6 +98,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
@@ -104,6 +107,7 @@ import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.UrlMetadataParser
+import com.localvault.app.ui.components.BulkMoveCommunityDialog
 import com.localvault.app.ui.components.CommunityPill
 import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.FeedVideoController
@@ -152,6 +156,9 @@ class PostDetailViewModel(
     val notes: StateFlow<List<PostNoteEntity>> = repository.observeNotes(postId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun toggleWatched() {
         val current = post.value ?: return
         viewModelScope.launch { repository.setWatched(current.id, !current.isWatched) }
@@ -190,6 +197,21 @@ class PostDetailViewModel(
             onResult(result)
         }
     }
+
+    fun resetThumbnail(onResult: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.resetVideoThumbnail(postId)
+            result.onSuccess { relPath ->
+                repository.resolveMediaFile(relPath)?.let { LocalThumbnailCache.evictByPath(it.absolutePath) }
+                    ?: LocalThumbnailCache.clear()
+            }
+            onResult(result)
+        }
+    }
+
+    fun moveToCommunity(targetCommunityId: Long) {
+        viewModelScope.launch { repository.movePostToCommunity(postId, targetCommunityId) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -212,6 +234,7 @@ fun PostDetailScreen(
     val mediaItems by viewModel.mediaItems.collectAsState()
     val links by viewModel.links.collectAsState()
     val notes by viewModel.notes.collectAsState()
+    val communities by viewModel.communities.collectAsState()
 
     val effectiveMedia = remember(post, mediaItems) {
         val current = post
@@ -234,6 +257,8 @@ fun PostDetailScreen(
     val carouselState = rememberPagerState(pageCount = { effectiveMedia.size.coerceAtLeast(1) })
     var exportMenuExpanded by remember { mutableStateOf(false) }
     var videoMenuExpanded by remember { mutableStateOf(false) }
+    var postMenuExpanded by remember { mutableStateOf(false) }
+    var showMoveCommunityDialog by remember { mutableStateOf(false) }
     var showMediaInfo by remember { mutableStateOf(false) }
 
     val videoController = sharedVideoController
@@ -348,6 +373,40 @@ fun PostDetailScreen(
                                             }
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Reset Thumbnail") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            videoMenuExpanded = false
+                                            viewModel.resetThumbnail { result ->
+                                                result.onSuccess {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Thumbnail reset to default.",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        err.message ?: "Failed to reset thumbnail.",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Move to Community") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            videoMenuExpanded = false
+                                            showMoveCommunityDialog = true
+                                        },
+                                    )
                                     if (onTrimVideo != null) {
                                         DropdownMenuItem(
                                             text = { Text("Trim / Compress Video") },
@@ -386,6 +445,38 @@ fun PostDetailScreen(
                         } else if (current.postType == PostType.IMAGE) {
                             IconButton(onClick = { mediaExporter.saveSinglePost(current) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = "Save to device")
+                            }
+                        }
+                        if (current.postType != PostType.VIDEO) {
+                            Box {
+                                IconButton(onClick = { postMenuExpanded = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Post options")
+                                }
+                                DropdownMenu(
+                                    expanded = postMenuExpanded,
+                                    onDismissRequest = { postMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move to Community") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            postMenuExpanded = false
+                                            showMoveCommunityDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Media Info") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            postMenuExpanded = false
+                                            showMediaInfo = true
+                                        },
+                                    )
+                                }
                             }
                         }
                         IconButton(onClick = { onEdit(current.id) }) {
@@ -954,6 +1045,23 @@ fun PostDetailScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showMoveCommunityDialog) {
+        post?.let { current ->
+            BulkMoveCommunityDialog(
+                communities = communities,
+                selectedCount = 1,
+                title = "Move to Community",
+                currentCommunityId = current.communityId,
+                onSelect = { targetCommunityId ->
+                    viewModel.moveToCommunity(targetCommunityId)
+                    showMoveCommunityDialog = false
+                    Toast.makeText(context, "Moved post.", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showMoveCommunityDialog = false },
+            )
         }
     }
 

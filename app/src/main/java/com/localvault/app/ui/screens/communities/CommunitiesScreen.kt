@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Delete
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.CommunitySortOrder
 import com.localvault.app.data.local.db.CommunityWithStats
 import com.localvault.app.data.repository.BackupRepository
 import com.localvault.app.data.repository.VaultRepository
@@ -86,8 +88,11 @@ import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultTextMuted
 import com.localvault.app.ui.theme.VaultTextPrimary
 import com.localvault.app.ui.theme.VaultTextSecondary
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -96,8 +101,33 @@ class CommunitiesViewModel(
     private val repository: VaultRepository,
     private val backupRepository: BackupRepository,
 ) : ViewModel() {
-    val communities: StateFlow<List<CommunityWithStats>> = repository.observeCommunitiesWithStats()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _sortOrder = MutableStateFlow(repository.getCommunitySortOrder())
+    val sortOrder: StateFlow<CommunitySortOrder> = _sortOrder.asStateFlow()
+
+    val communities: StateFlow<List<CommunityWithStats>> = combine(
+        repository.observeCommunitiesWithStats(),
+        _sortOrder,
+    ) { list, order ->
+        val comparator = when (order) {
+            CommunitySortOrder.RECENT_ACTIVITY ->
+                compareByDescending<CommunityWithStats> { it.isPinned }
+                    .thenByDescending { it.lastActivityAt }
+                    .thenBy { it.name.lowercase() }
+            CommunitySortOrder.MOST_POSTS ->
+                compareByDescending<CommunityWithStats> { it.isPinned }
+                    .thenByDescending { it.postCount }
+                    .thenBy { it.name.lowercase() }
+            CommunitySortOrder.ALPHABETICAL ->
+                compareByDescending<CommunityWithStats> { it.isPinned }
+                    .thenBy { it.name.lowercase() }
+        }
+        list.sortedWith(comparator)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setSortOrder(order: CommunitySortOrder) {
+        _sortOrder.value = order
+        repository.setCommunitySortOrder(order)
+    }
 
     fun resolveMediaFile(relativePath: String?): File? = repository.resolveMediaFile(relativePath)
 
@@ -188,7 +218,9 @@ fun CommunitiesScreen(
 ) {
     val context = LocalContext.current
     val communities by viewModel.communities.collectAsState()
+    val sortOrder by viewModel.sortOrder.collectAsState()
 
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingCommunity by remember { mutableStateOf<CommunityWithStats?>(null) }
     var deletingCommunity by remember { mutableStateOf<CommunityWithStats?>(null) }
@@ -217,6 +249,34 @@ fun CommunitiesScreen(
                 ),
                 title = { Text("Communities", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    Box {
+                        IconButton(onClick = { sortMenuExpanded = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = "Sort communities (${sortOrder.label})",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false },
+                        ) {
+                            CommunitySortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = order.label,
+                                            color = if (sortOrder == order) VaultPrimary else VaultTextPrimary,
+                                            fontWeight = if (sortOrder == order) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.setSortOrder(order)
+                                        sortMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                     }

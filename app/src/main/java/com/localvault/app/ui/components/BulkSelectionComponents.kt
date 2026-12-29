@@ -270,20 +270,23 @@ fun BulkMoveCommunityDialog(
     selectedCount: Int,
     onSelect: (Long) -> Unit,
     onDismiss: () -> Unit,
+    title: String = "Move $selectedCount post(s) to…",
+    currentCommunityId: Long? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = VaultSurface,
-        title = { Text("Move $selectedCount post(s) to…", style = MaterialTheme.typography.titleMedium) },
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 communities.forEach { community ->
                     val accent = FormatUtils.parseColorOrDefault(community.accentColorHex)
+                    val isCurrent = currentCommunityId != null && community.id == currentCommunityId
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelect(community.id) }
+                            .clickable(enabled = !isCurrent) { onSelect(community.id) }
                             .padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -296,8 +299,19 @@ fun BulkMoveCommunityDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = FormatUtils.formatCommunityName(community.name),
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                color = if (isCurrent) VaultTextSecondary else VaultTextPrimary,
+                                fontWeight = if (isCurrent) FontWeight.Normal else FontWeight.Medium,
+                            ),
+                            modifier = Modifier.weight(1f),
                         )
+                        if (isCurrent) {
+                            Text(
+                                text = "Current",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VaultTextSecondary,
+                            )
+                        }
                     }
                 }
             }

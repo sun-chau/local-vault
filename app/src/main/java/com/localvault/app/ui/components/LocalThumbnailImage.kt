@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,9 @@ import androidx.compose.ui.unit.dp
 import com.localvault.app.ui.theme.VaultSurfaceHighest
 import com.localvault.app.ui.theme.VaultTextMuted
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -35,14 +39,24 @@ object LocalThumbnailCache {
         }
     }
 
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version.asStateFlow()
+
     fun get(key: String): ImageBitmap? = cache.get(key)
 
     fun put(key: String, bitmap: ImageBitmap) {
         cache.put(key, bitmap)
     }
 
+    fun evictByPath(absolutePath: String) {
+        val keysToRemove = cache.snapshot().keys.filter { it.startsWith("$absolutePath:") }
+        keysToRemove.forEach { cache.remove(it) }
+        _version.value = _version.value + 1L
+    }
+
     fun clear() {
         cache.evictAll()
+        _version.value = _version.value + 1L
     }
 }
 
@@ -53,8 +67,9 @@ fun LocalThumbnailImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
-    val cacheKey = remember(file?.absolutePath, file?.lastModified()) {
-        if (file != null && file.exists()) "${file.absolutePath}:${file.lastModified()}" else null
+    val cacheVersion by LocalThumbnailCache.version.collectAsState()
+    val cacheKey = remember(file?.absolutePath, file?.lastModified(), cacheVersion) {
+        if (file != null && file.exists()) "${file.absolutePath}:${file.lastModified()}:$cacheVersion" else null
     }
     var bitmap by remember(cacheKey) {
         mutableStateOf(cacheKey?.let { LocalThumbnailCache.get(it) })

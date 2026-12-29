@@ -16,7 +16,7 @@ Save videos, animated GIFs, multi-photo galleries, web links, and Markdown notes
   - `vault_thumbs/` — auto-extracted JPEG video thumbnails (≤ 720 px)
   - `vault_avatars/` — custom community profile pictures (DPs)
 - **No Auto-Backup:** `android:allowBackup="false"` prevents Android from syncing app data to cloud backups.
-- **Screen Capture Protection:** `WindowManager.LayoutParams.FLAG_SECURE` is supported on `MainActivity` and `ShareReceiverActivity` to block screenshots, screen recording, and Recents previews *(temporarily disabled in `v1.6.2` review build per user request)*.
+- **Screen Capture Protection:** `WindowManager.LayoutParams.FLAG_SECURE` is unconditionally enforced on `MainActivity` and `ShareReceiverActivity` to block screenshots, screen recording, and Recents previews.
 - **Encrypted Credentials & History:** Real PIN, optional Decoy PIN (salted PBKDF2WithHmacSHA256, 120,000 iterations), lock preferences, cooldown timestamp, and recent search history (last 8 queries) are stored inside `EncryptedSharedPreferences` backed by Android Keystore (`AES256_GCM` / `AES256_SIV`).
 
 ### Final Merged Release Permissions
@@ -52,7 +52,15 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.6.2.2)
+## Version History (v1.0 → v1.7.0)
+
+### v1.7.0 (`versionCode = 12`) — Quality-of-Life Polish & Final `FLAG_SECURE` Lockdown
+- **Reset Video Thumbnail to Default (`PostDetailScreen` & Overflow Menu):** Added **Reset Thumbnail** alongside **Set Frame as Thumbnail** for `VIDEO` posts. Re-runs `ThumbnailGenerator` on the stored `localVideoPath` using the default timestamp (`min(1_000_000L, durationUs / 4)`), overwrites `vault_thumbs/<uuid>.jpg`, bumps its mtime, evicts/refreshes `LocalThumbnailCache`, and updates the UI immediately via a reactive cache version flow.
+- **Auto-Empty Trash Setting (`SettingsScreen`, `SecurePreferences` & `VaultRepository`):** Added an **Auto-Delete Trash** selector under **Recently Deleted** (`Never`, `After 7 days`, `After 30 days`) persisted in `EncryptedSharedPreferences`. Automatically purges expired Trash posts and deletes their media/thumbnail/gallery files from `filesDir` on app startup (and immediately when enabled).
+- **Two-Tap "Move to Community" in Single-Post Menu (`PostCard` & `PostDetailScreen`):** Added a direct **Move to Community** overflow menu action across all post types opening the compact community picker dialog (`BulkMoveCommunityDialog`, highlighting the current community) and resetting `flairId` only when moving to a different community.
+- **Sort Communities (`CommunitiesScreen`):** Added a compact **Sort** button in the top bar (**Recent Activity**, **Most Posts**, **Alphabetical A–Z**, persisted in `SecurePreferences`) powered by `lastActivityAt` (`COALESCE(MAX(p.createdAt), c.createdAt)`), while always keeping pinned communities anchored at the top.
+- **Final Security Lockdown (`FLAG_SECURE` ON):** Re-enabled `WindowManager.LayoutParams.FLAG_SECURE` unconditionally on `MainActivity` and `ShareReceiverActivity`, updated the Settings security status indicator, and verified zero network permissions in the merged release manifest.
+- Room database schema unchanged at **v9** (all existing user data preserved).
 
 ### v1.6.2.2 (`versionCode = 11`) — Home Tab Pop Fix & Consistent `TEXT` Post Collapse
 - **Fixed Home Tab Stuck on Community Page (Opened via Post Pill):** When opening a community directly from a post's `r/Community` pill on **Home** (`[home, community/{id}]`), tapping **Home** called `navigate("home") { popUpTo(startDestination) { saveState = true }; restoreState = true }`, which saved `community/{id}` under the `home` key and immediately restored it back on top. Updated `LocalVaultApp.kt` so tapping **Home** calls `popBackStack("home", inclusive = false)` directly (with root fallback), always returning cleanly to the Home feed.

@@ -2,6 +2,7 @@ package com.localvault.app.data.repository
 
 import android.net.Uri
 import com.localvault.app.data.local.db.CommunityEntity
+import com.localvault.app.data.local.db.CommunitySortOrder
 import com.localvault.app.data.local.db.CommunityStorageItem
 import com.localvault.app.data.local.db.CommunityWithStats
 import com.localvault.app.data.local.db.DuplicatePostMatch
@@ -17,6 +18,7 @@ import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.local.db.SortOrder
 import com.localvault.app.data.local.db.StorageBreakdown
+import com.localvault.app.data.local.db.TrashAutoEmptyOption
 import com.localvault.app.data.security.SecurePreferences
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.data.storage.ImportedImageFiles
@@ -1087,9 +1089,64 @@ class VaultRepository(
             }
         }
 
+    suspend fun resetVideoThumbnail(postId: Long): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = db.postDao().getById(postId)
+                ?: throw IllegalArgumentException("Post not found.")
+            require(existing.postType == PostType.VIDEO) {
+                "Default thumbnails are only available for video posts."
+            }
+            val thumbPath = mediaStorage.resetVideoThumbnailToDefault(
+                relativeVideoPath = existing.localVideoPath,
+                existingThumbnailPath = existing.thumbnailPath,
+            )
+            if (existing.thumbnailPath != thumbPath) {
+                db.postDao().update(existing.copy(thumbnailPath = thumbPath))
+            }
+            thumbPath
+        }
+    }
+
+    suspend fun movePostToCommunity(postId: Long, targetCommunityId: Long) = withContext(Dispatchers.IO) {
+        val existing = db.postDao().getById(postId) ?: return@withContext
+        if (existing.communityId == targetCommunityId) return@withContext
+        db.postDao().bulkMoveToCommunity(listOf(postId), targetCommunityId)
+        securePreferences.lastUsedCommunityId = targetCommunityId
+    }
+
+    fun getTrashAutoEmptyOption(): TrashAutoEmptyOption =
+        TrashAutoEmptyOption.fromDays(securePreferences.trashAutoEmptyDays)
+
+    fun setTrashAutoEmptyOption(option: TrashAutoEmptyOption) {
+        securePreferences.trashAutoEmptyDays = option.days
+    }
+
+    fun getCommunitySortOrder(): CommunitySortOrder = runCatching {
+        CommunitySortOrder.valueOf(securePreferences.communitySortOrderName)
+    }.getOrDefault(CommunitySortOrder.ALPHABETICAL)
+
+    fun setCommunitySortOrder(order: CommunitySortOrder) {
+        securePreferences.communitySortOrderName = order.name
+    }
+
+    suspend fun purgeExpiredTrashIfEnabled(): Int = withContext(Dispatchers.IO) {
+        val days = securePreferences.trashAutoEmptyDays
+        if (days <= 0) return@withContext 0
+        val cutoffEpochMs = System.currentTimeMillis() - (days.toLong() * 86_400_000L)
+        val expiredIds = db.postDao().getExpiredTrashedPostIds(cutoffEpochMs)
+        expiredIds.forEach { permanentlyDeletePost(it) }
+        expiredIds.size
+    }
+
     suspend fun bulkMoveToCommunity(postIds: Set<Long>, communityId: Long) = withContext(Dispatchers.IO) {
         if (postIds.isEmpty()) return@withContext
-        db.postDao().bulkMoveToCommunity(postIds.toList(), communityId)
+        val toMove = postIds.mapNotNull { id ->
+            val post = db.postDao().getById(id)
+            if (post != null && post.communityId != communityId) id else null
+        }
+        if (toMove.isNotEmpty()) {
+            db.postDao().bulkMoveToCommunity(toMove, communityId)
+        }
         securePreferences.lastUsedCommunityId = communityId
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.localvault.app.data.local.db.CommunitySortOrder
 import org.json.JSONArray
 
 class SecurePreferences(context: Context) {
@@ -93,6 +94,19 @@ class SecurePreferences(context: Context) {
             prefs.edit().putLong(KEY_LAST_COMMUNITY_ID, value).apply()
         }
 
+    var trashAutoEmptyDays: Int
+        get() = prefs.getInt(KEY_TRASH_AUTO_EMPTY_DAYS, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_TRASH_AUTO_EMPTY_DAYS, value).apply()
+        }
+
+    var communitySortOrderName: String
+        get() = prefs.getString(KEY_COMMUNITY_SORT_ORDER, CommunitySortOrder.ALPHABETICAL.name)
+            ?: CommunitySortOrder.ALPHABETICAL.name
+        set(value) {
+            prefs.edit().putString(KEY_COMMUNITY_SORT_ORDER, value).apply()
+        }
+
     var failedAttempts: Int
         get() = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
         set(value) {
@@ -142,6 +156,8 @@ class SecurePreferences(context: Context) {
         private const val KEY_LOCK_ON_SCREEN_OFF = "lock_on_screen_off"
         private const val KEY_COOLDOWN_UNTIL_MS = "pin_cooldown_until_ms"
         private const val KEY_LAST_COMMUNITY_ID = "last_used_community_id"
+        private const val KEY_TRASH_AUTO_EMPTY_DAYS = "trash_auto_empty_days"
+        private const val KEY_COMMUNITY_SORT_ORDER = "community_sort_order"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_RECENT_SEARCHES = "recent_searches"
         private const val MAX_RECENT_SEARCHES = 8

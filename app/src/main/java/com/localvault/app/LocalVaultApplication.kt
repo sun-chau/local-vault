@@ -19,6 +19,7 @@ class LocalVaultApplication : Application() {
         appContainer.appLockManager.attachToProcessLifecycle()
         appScope.launch {
             appContainer.vaultRepository.ensureSeeded()
+            appContainer.vaultRepository.purgeExpiredTrashIfEnabled()
         }
     }
 }

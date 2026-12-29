@@ -1,5 +1,6 @@
 package com.localvault.app.ui.screens.feed
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -96,6 +97,7 @@ import com.localvault.app.ui.components.ConfirmActionDialog
 import com.localvault.app.ui.components.EmptyVaultState
 import com.localvault.app.ui.components.FeedVideoController
 import com.localvault.app.ui.components.FlairChip
+import com.localvault.app.ui.components.LocalThumbnailCache
 import com.localvault.app.ui.components.MediaInfoBottomSheet
 import com.localvault.app.ui.components.PostCard
 import com.localvault.app.ui.components.PostTypeFilterPill
@@ -221,6 +223,21 @@ class HomeFeedViewModel(
         viewModelScope.launch { repository.bulkMoveToCommunity(postIds, communityId) }
     }
 
+    fun movePostToCommunity(postId: Long, communityId: Long) {
+        viewModelScope.launch { repository.movePostToCommunity(postId, communityId) }
+    }
+
+    fun resetVideoThumbnail(postId: Long, onResult: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.resetVideoThumbnail(postId)
+            result.onSuccess { relPath ->
+                repository.resolveMediaFile(relPath)?.let { LocalThumbnailCache.evictByPath(it.absolutePath) }
+                    ?: LocalThumbnailCache.clear()
+            }
+            onResult(result)
+        }
+    }
+
     fun bulkSetFlair(postIds: Set<Long>, flairId: Long?) {
         viewModelScope.launch { repository.bulkSetFlair(postIds, flairId) }
     }
@@ -294,6 +311,7 @@ fun HomeFeedScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
     var pendingMediaInfo by remember { mutableStateOf<PostCardItem?>(null) }
+    var pendingMovePost by remember { mutableStateOf<PostCardItem?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkFlairDialog by remember { mutableStateOf(false) }
@@ -778,6 +796,16 @@ fun HomeFeedScreen(
                                 videoController.stopAndRelease()
                                 onTrimVideo(post.id)
                             },
+                            onResetThumbnail = {
+                                viewModel.resetVideoThumbnail(post.id) { result ->
+                                    result.onSuccess {
+                                        Toast.makeText(context, "Thumbnail reset to default.", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "Failed to reset thumbnail.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onMoveToCommunity = { pendingMovePost = post },
                             selectionMode = selectionMode,
                             isSelected = post.id in selectedIds,
                             onLongClick = {
@@ -806,6 +834,21 @@ fun HomeFeedScreen(
                 }
             }
         }
+    }
+
+    pendingMovePost?.let { post ->
+        BulkMoveCommunityDialog(
+            communities = communities,
+            selectedCount = 1,
+            title = "Move to Community",
+            currentCommunityId = post.communityId,
+            onSelect = { targetCommunityId ->
+                viewModel.movePostToCommunity(post.id, targetCommunityId)
+                pendingMovePost = null
+                Toast.makeText(context, "Moved post.", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { pendingMovePost = null },
+        )
     }
 
     pendingMediaInfo?.let { post ->
