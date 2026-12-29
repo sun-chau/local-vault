@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +63,9 @@ enum class MarkdownAction(val label: String, val contentDescription: String) {
     ITALIC("I", "Italic"),
     STRIKETHROUGH("S", "Strikethrough"),
     CODE("</>", "Inline code"),
+    QUOTE(">", "Blockquote"),
+    LINK("🔗", "Link"),
+    TABLE("⊞", "Table"),
     BULLET("•", "Bullet list"),
     NUMBERED("1.", "Numbered list"),
     CHECKLIST("☑", "Checklist"),
@@ -70,8 +74,10 @@ enum class MarkdownAction(val label: String, val contentDescription: String) {
 /**
  * Applies a Markdown formatting action to a [TextFieldValue]:
  * - Inline styles (bold/italic/strikethrough/code) wrap the selected text or insert delimiters with the cursor centered inside.
- * - Line prefixes (bullet/numbered/checklist) prefix each selected line or the current line.
+ * - Line prefixes (quote/bullet/numbered/checklist) prefix each selected line or the current line.
  * - Heading cycles `# ` -> `## ` -> `### ` -> none on the current line.
+ * - Link inserts `[Link Text](https://)` (or wraps selection) and selects `https://`.
+ * - Table inserts a clean 2x2 Markdown table template.
  */
 fun applyMarkdownAction(value: TextFieldValue, action: MarkdownAction): TextFieldValue {
     val text = value.text
@@ -84,10 +90,40 @@ fun applyMarkdownAction(value: TextFieldValue, action: MarkdownAction): TextFiel
         MarkdownAction.STRIKETHROUGH -> wrapSelection(text, selStart, selEnd, "~~", "~~")
         MarkdownAction.CODE -> wrapSelection(text, selStart, selEnd, "`", "`")
         MarkdownAction.HEADING -> cycleLineHeading(text, selStart, selEnd)
+        MarkdownAction.QUOTE -> applyLinePrefix(text, selStart, selEnd, "> ")
+        MarkdownAction.LINK -> insertMarkdownLink(text, selStart, selEnd)
+        MarkdownAction.TABLE -> insertMarkdownTable(text, selStart, selEnd)
         MarkdownAction.BULLET -> applyLinePrefix(text, selStart, selEnd, "- ")
         MarkdownAction.NUMBERED -> applyNumberedPrefix(text, selStart, selEnd)
         MarkdownAction.CHECKLIST -> applyLinePrefix(text, selStart, selEnd, "- [ ] ")
     }
+}
+
+private fun insertMarkdownLink(text: String, start: Int, end: Int): TextFieldValue {
+    val selected = text.substring(start, end)
+    val label = if (selected.isNotEmpty()) selected else "Link Text"
+    val urlPlaceholder = "https://"
+    val insertion = "[$label]($urlPlaceholder)"
+    val newText = text.replaceRange(start, end, insertion)
+    val urlStart = start + label.length + 3 // "[label]("
+    return TextFieldValue(
+        text = newText,
+        selection = TextRange(urlStart, urlStart + urlPlaceholder.length),
+    )
+}
+
+private fun insertMarkdownTable(text: String, start: Int, end: Int): TextFieldValue {
+    val needsLeadingNewline = start > 0 && text[start - 1] != '\n'
+    val needsTrailingNewline = end < text.length && text[end] != '\n'
+    val template = "| Column 1 | Column 2 |\n| :--- | :--- |\n| Value 1 | Value 2 |"
+    val prefix = if (needsLeadingNewline) "\n" else ""
+    val suffix = if (needsTrailingNewline) "\n" else ""
+    val insertion = "$prefix$template$suffix"
+    val newText = text.replaceRange(start, end, insertion)
+    return TextFieldValue(
+        text = newText,
+        selection = TextRange(start + prefix.length + 2, start + prefix.length + 10), // selects "Column 1"
+    )
 }
 
 private fun wrapSelection(
@@ -275,6 +311,7 @@ fun MarkdownOutlinedTextField(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val innerScrollState = rememberScrollState()
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var isFocused by remember { mutableStateOf(false) }
 
@@ -313,7 +350,11 @@ fun MarkdownOutlinedTextField(
         decorationBox = { innerTextField ->
             OutlinedTextFieldDefaults.DecorationBox(
                 value = value.text,
-                innerTextField = innerTextField,
+                innerTextField = {
+                    Box(modifier = Modifier.verticalScroll(innerScrollState)) {
+                        innerTextField()
+                    }
+                },
                 enabled = true,
                 singleLine = false,
                 visualTransformation = VisualTransformation.None,

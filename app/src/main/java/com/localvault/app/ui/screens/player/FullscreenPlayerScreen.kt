@@ -3,6 +3,8 @@ package com.localvault.app.ui.screens.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.media.MediaMetadataRetriever
+import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -66,6 +68,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.localvault.app.R
 import com.localvault.app.data.local.db.PlaybackMode
 import com.localvault.app.data.repository.VaultRepository
 import com.localvault.app.data.storage.FormatUtils
@@ -201,23 +204,45 @@ fun FullscreenPlayerScreen(
             .background(Color.Black),
     ) {
         if (activePlayer != null) {
+            var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+            // Force clean TextureView surface binding when entering fullscreen with an already-playing ExoPlayer
+            LaunchedEffect(activePlayer, playerViewRef) {
+                val view = playerViewRef ?: return@LaunchedEffect
+                view.player = null
+                view.player = activePlayer
+                (view.videoSurfaceView as? TextureView)?.let { tv ->
+                    activePlayer.setVideoTextureView(tv)
+                }
+            }
+
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (LayoutInflater.from(ctx).inflate(R.layout.vault_player_view, null, false) as PlayerView).apply {
                         useController = false
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         this.player = activePlayer
+                        playerViewRef = this
                     }
                 },
                 update = { view ->
-                    if (view.player !== activePlayer) view.player = activePlayer
+                    playerViewRef = view
+                    if (view.player !== activePlayer) {
+                        view.player = activePlayer
+                    }
                 },
-                onRelease = { view -> view.player = null },
+                onRelease = { view ->
+                    if (playerViewRef === view) {
+                        playerViewRef = null
+                    }
+                    view.player = null
+                },
             )
         }
 

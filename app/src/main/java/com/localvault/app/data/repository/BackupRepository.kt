@@ -9,6 +9,7 @@ import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.LocalVaultDatabase
 import com.localvault.app.data.local.db.PostEntity
+import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
@@ -68,7 +69,7 @@ class BackupRepository(
         val manifestJson = JSONObject().apply {
             put("app", "LocalVault")
             put("scope", "full")
-            put("schemaVersion", 8)
+            put("schemaVersion", 9)
             put("createdAt", System.currentTimeMillis())
             put("videoCount", videoFiles.size)
             put("imageCount", imageFiles.size)
@@ -123,6 +124,11 @@ class BackupRepository(
             } else {
                 emptyList()
             }
+            val linkRows = if (postIds.isNotEmpty()) {
+                db.postLinkDao().getByPostIds(postIds)
+            } else {
+                emptyList()
+            }
             val noteRows = if (postIds.isNotEmpty()) {
                 db.postNoteDao().getByPostIds(postIds)
             } else {
@@ -133,7 +139,7 @@ class BackupRepository(
             val tempDbFile = File(stagingDir, DB_ENTRY)
             try {
                 stagingDir.mkdirs()
-                writeSingleCommunityDatabase(tempDbFile, community, flairs, posts, mediaRows, noteRows)
+                writeSingleCommunityDatabase(tempDbFile, community, flairs, posts, mediaRows, linkRows, noteRows)
 
                 val referencedRelPaths = buildSet {
                     community.avatarPath?.takeIf { it.isNotBlank() }?.let(::add)
@@ -156,7 +162,7 @@ class BackupRepository(
                     put("app", "LocalVault")
                     put("scope", "community")
                     put("communityName", community.name)
-                    put("schemaVersion", 8)
+                    put("schemaVersion", 9)
                     put("createdAt", System.currentTimeMillis())
                     put("postCount", posts.size)
                     put("mediaCount", existingFiles.size)
@@ -295,6 +301,27 @@ class BackupRepository(
                 }
             }
 
+            val backupLinksByPost = mutableMapOf<Long, MutableList<PostLinkEntity>>()
+            if (tableExists(backupDb, "post_links")) {
+                val cols = getTableColumns(backupDb, "post_links")
+                backupDb.rawQuery("SELECT * FROM post_links ORDER BY sortOrder ASC, id ASC", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val postId = cursor.getLongOrDefault(cols, "postId", 0L)
+                        val linkUrl = cursor.getStringOrNull(cols, "url") ?: continue
+                        backupLinksByPost.getOrPut(postId) { mutableListOf() }.add(
+                            PostLinkEntity(
+                                id = cursor.getLongOrDefault(cols, "id", 0L),
+                                postId = postId,
+                                url = linkUrl,
+                                domainBadge = cursor.getStringOrNull(cols, "domainBadge"),
+                                caption = cursor.getStringOrNull(cols, "caption"),
+                                sortOrder = cursor.getIntOrDefault(cols, "sortOrder", 0),
+                            ),
+                        )
+                    }
+                }
+            }
+
             val backupNotesByPost = mutableMapOf<Long, MutableList<PostNoteEntity>>()
             if (tableExists(backupDb, "post_notes")) {
                 val cols = getTableColumns(backupDb, "post_notes")
@@ -318,6 +345,8 @@ class BackupRepository(
 
             // Build lookup indices over ALL local posts (including Trash so duplicates un-delete!)
             val localPosts = localDb.postDao().getAll()
+            val localLinks = localDb.postLinkDao().getAll()
+            val localPostById = localPosts.associateBy { it.id }
             val byHash = mutableMapOf<String, PostEntity>()
             val byUrl = mutableMapOf<String, PostEntity>()
             val byTextKey = mutableMapOf<String, PostEntity>()
@@ -331,6 +360,12 @@ class BackupRepository(
                     if (p.postType == PostType.TEXT) {
                         byTextKey.putIfAbsent(textDuplicateKey(p.title, p.bodyText), p)
                     }
+                }
+            }
+            localLinks.forEach { l ->
+                val parent = localPostById[l.postId]
+                if (parent != null && !parent.isDraft) {
+                    UrlMetadataParser.normalizeUrl(l.url)?.let { byUrl.putIfAbsent(it, parent) }
                 }
             }
 
@@ -363,9 +398,15 @@ class BackupRepository(
                     val isBookmarked = cursor.getIntOrDefault(postCols, "isBookmarked", 0) == 1
                     val isPinned = cursor.getIntOrDefault(postCols, "isPinned", 0) == 1
 
+                    val incomingLinks = backupLinksByPost[oldPostId].orEmpty()
                     val duplicateMatch: PostEntity? = when (postType) {
                         PostType.VIDEO, PostType.IMAGE -> contentHash?.let { byHash[it] }
-                        PostType.LINK -> normalizedUrl?.let { byUrl[it] }
+                        PostType.LINK -> {
+                            normalizedUrl?.let { byUrl[it] }
+                                ?: incomingLinks.firstNotNullOfOrNull { link ->
+                                    UrlMetadataParser.normalizeUrl(link.url)?.let { byUrl[it] }
+                                }
+                        }
                         PostType.TEXT -> byTextKey[textDuplicateKey(title, bodyText)]
                     }
 
@@ -451,6 +492,33 @@ class BackupRepository(
                                         sortOrder = order,
                                     )
                                 },
+                            )
+                        }
+                        if (incomingLinks.isNotEmpty()) {
+                            localDb.postLinkDao().insertAll(
+                                incomingLinks.mapIndexed { idx, link ->
+                                    val norm = UrlMetadataParser.normalizeUrl(link.url) ?: link.url
+                                    byUrl.putIfAbsent(norm, inserted)
+                                    PostLinkEntity(
+                                        postId = newPostId,
+                                        url = norm,
+                                        domainBadge = link.domainBadge ?: UrlMetadataParser.extractDomain(norm),
+                                        caption = link.caption,
+                                        sortOrder = idx,
+                                    )
+                                },
+                            )
+                        } else if (postType == PostType.LINK && !newPost.url.isNullOrBlank()) {
+                            localDb.postLinkDao().insertAll(
+                                listOf(
+                                    PostLinkEntity(
+                                        postId = newPostId,
+                                        url = newPost.url,
+                                        domainBadge = newPost.domainBadge,
+                                        caption = null,
+                                        sortOrder = 0,
+                                    ),
+                                ),
                             )
                         }
                         notesMerged += mergeNotesIntoPost(localDb, newPostId, incomingNotes)
@@ -598,6 +666,7 @@ class BackupRepository(
         flairs: List<FlairEntity>,
         posts: List<PostEntity>,
         mediaRows: List<PostMediaEntity>,
+        linkRows: List<PostLinkEntity>,
         noteRows: List<PostNoteEntity>,
     ) {
         val db = SQLiteDatabase.openOrCreateDatabase(destDbFile, null)
@@ -662,6 +731,18 @@ class BackupRepository(
                     postId INTEGER NOT NULL,
                     relativePath TEXT NOT NULL,
                     mimeType TEXT,
+                    sortOrder INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE post_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    postId INTEGER NOT NULL,
+                    url TEXT NOT NULL,
+                    domainBadge TEXT,
+                    caption TEXT,
                     sortOrder INTEGER NOT NULL
                 )
                 """.trimIndent(),
@@ -751,6 +832,20 @@ class BackupRepository(
                         },
                     )
                 }
+                linkRows.forEach { l ->
+                    db.insertOrThrow(
+                        "post_links",
+                        null,
+                        ContentValues().apply {
+                            put("id", l.id)
+                            put("postId", l.postId)
+                            put("url", l.url)
+                            put("domainBadge", l.domainBadge)
+                            put("caption", l.caption)
+                            put("sortOrder", l.sortOrder)
+                        },
+                    )
+                }
                 noteRows.forEach { n ->
                     db.insertOrThrow(
                         "post_notes",
@@ -769,7 +864,7 @@ class BackupRepository(
             } finally {
                 db.endTransaction()
             }
-            db.version = 8
+            db.version = 9
         } finally {
             db.close()
         }

@@ -7,9 +7,11 @@ import com.localvault.app.data.local.db.CommunityWithStats
 import com.localvault.app.data.local.db.DuplicatePostMatch
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.LargeFileItem
+import com.localvault.app.data.local.db.LinkDraftInput
 import com.localvault.app.data.local.db.LocalVaultDatabase
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostEntity
+import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
@@ -131,6 +133,38 @@ class VaultRepository(
             database.postMediaDao().observeAll().map { rows -> rows.groupBy { it.postId } }
         }
 
+    fun observePostLinks(postId: Long): Flow<List<PostLinkEntity>> =
+        databaseFlow.flatMapLatest { it.postLinkDao().observeByPost(postId) }
+
+    fun observeAllPostLinksMap(): Flow<Map<Long, List<PostLinkEntity>>> =
+        databaseFlow.flatMapLatest { database ->
+            database.postLinkDao().observeAll().map { rows -> rows.groupBy { it.postId } }
+        }
+
+    suspend fun getPostLinks(postId: Long): List<PostLinkEntity> = withContext(Dispatchers.IO) {
+        db.postLinkDao().getByPost(postId)
+    }
+
+    fun effectiveLinksList(post: PostCardItem, map: Map<Long, List<PostLinkEntity>>): List<PostLinkEntity> {
+        val fromTable = map[post.id]
+        if (!fromTable.isNullOrEmpty()) return fromTable
+        val singleUrl = post.url
+        return if (post.postType == PostType.LINK && !singleUrl.isNullOrBlank()) {
+            listOf(
+                PostLinkEntity(
+                    id = -post.id,
+                    postId = post.id,
+                    url = singleUrl,
+                    domainBadge = post.domainBadge ?: UrlMetadataParser.extractDomain(singleUrl),
+                    caption = null,
+                    sortOrder = 0,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+    }
+
     fun observeNotes(postId: Long): Flow<List<PostNoteEntity>> =
         databaseFlow.flatMapLatest { it.postNoteDao().observeByPost(postId) }
 
@@ -140,7 +174,16 @@ class VaultRepository(
 
     suspend fun findDuplicateByUrl(rawUrl: String): DuplicatePostMatch? = withContext(Dispatchers.IO) {
         val normalized = UrlMetadataParser.normalizeUrl(rawUrl) ?: return@withContext null
-        db.postDao().findDuplicateByUrl(normalized, decoyOnly = isDecoy)
+        db.postLinkDao().findDuplicateByUrl(normalized, decoyOnly = isDecoy)
+            ?: db.postDao().findDuplicateByUrl(normalized, decoyOnly = isDecoy)
+    }
+
+    suspend fun findDuplicateByUrls(rawUrls: List<String>): DuplicatePostMatch? = withContext(Dispatchers.IO) {
+        for (raw in rawUrls) {
+            val match = findDuplicateByUrl(raw)
+            if (match != null) return@withContext match
+        }
+        null
     }
 
     suspend fun findDuplicateByUriHash(sourceUri: Uri): DuplicatePostMatch? = withContext(Dispatchers.IO) {
@@ -402,12 +445,26 @@ class VaultRepository(
         title: String,
         rawUrl: String,
         bodyText: String?,
+    ): Long = createMultiLinkPost(
+        communityId = communityId,
+        flairId = flairId,
+        title = title,
+        links = listOf(LinkDraftInput(url = rawUrl, caption = "")),
+        bodyText = bodyText,
+    )
+
+    suspend fun createMultiLinkPost(
+        communityId: Long,
+        flairId: Long?,
+        title: String,
+        links: List<LinkDraftInput>,
+        bodyText: String?,
     ): Long = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
         require(cleanTitle.isNotBlank()) { "Title is required." }
-        val normalizedUrl = UrlMetadataParser.normalizeUrl(rawUrl)
-            ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL.")
-        val domain = UrlMetadataParser.extractDomain(normalizedUrl)
+        val normalizedLinks = normalizeLinkInputs(links)
+        require(normalizedLinks.isNotEmpty()) { "Enter at least one valid http:// or https:// URL." }
+        val primary = normalizedLinks.first()
         val id = db.postDao().insert(
             PostEntity(
                 communityId = communityId,
@@ -415,12 +472,37 @@ class VaultRepository(
                 title = cleanTitle,
                 postType = PostType.LINK,
                 bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
-                url = normalizedUrl,
-                domainBadge = domain,
+                url = primary.first,
+                domainBadge = primary.second,
             ),
+        )
+        db.postLinkDao().insertAll(
+            normalizedLinks.mapIndexed { index, (url, domain, caption) ->
+                PostLinkEntity(
+                    postId = id,
+                    url = url,
+                    domainBadge = domain,
+                    caption = caption,
+                    sortOrder = index,
+                )
+            },
         )
         securePreferences.lastUsedCommunityId = communityId
         id
+    }
+
+    private fun normalizeLinkInputs(links: List<LinkDraftInput>): List<Triple<String, String?, String?>> {
+        val nonBlank = links.filter { it.url.isNotBlank() }
+        if (nonBlank.isEmpty()) return emptyList()
+        return nonBlank.map { item ->
+            val normalized = UrlMetadataParser.normalizeUrl(item.url)
+                ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL: ${item.url}")
+            Triple(
+                normalized,
+                UrlMetadataParser.extractDomain(normalized),
+                item.caption.trim().takeIf { it.isNotEmpty() },
+            )
+        }
     }
 
     suspend fun createVideoPostFromUri(
@@ -568,6 +650,7 @@ class VaultRepository(
         title: String,
         bodyText: String?,
         rawUrl: String?,
+        links: List<LinkDraftInput>? = null,
     ) = withContext(Dispatchers.IO) {
         val existing = db.postDao().getById(postId)
             ?: throw IllegalArgumentException("Post not found.")
@@ -578,15 +661,29 @@ class VaultRepository(
 
         val updated = when (existing.postType) {
             PostType.LINK -> {
-                val normalized = UrlMetadataParser.normalizeUrl(rawUrl.orEmpty())
-                    ?: throw IllegalArgumentException("Enter a valid http:// or https:// URL.")
+                val inputLinks = links ?: listOf(LinkDraftInput(rawUrl.orEmpty()))
+                val normalizedLinks = normalizeLinkInputs(inputLinks)
+                require(normalizedLinks.isNotEmpty()) { "Enter at least one valid http:// or https:// URL." }
+                val primary = normalizedLinks.first()
+                db.postLinkDao().deleteByPostId(postId)
+                db.postLinkDao().insertAll(
+                    normalizedLinks.mapIndexed { index, (url, domain, caption) ->
+                        PostLinkEntity(
+                            postId = postId,
+                            url = url,
+                            domainBadge = domain,
+                            caption = caption,
+                            sortOrder = index,
+                        )
+                    },
+                )
                 existing.copy(
                     communityId = communityId,
                     flairId = flairId,
                     title = cleanTitle,
                     bodyText = bodyText?.trim()?.takeIf { it.isNotEmpty() },
-                    url = normalized,
-                    domainBadge = UrlMetadataParser.extractDomain(normalized),
+                    url = primary.first,
+                    domainBadge = primary.second,
                 )
             }
             PostType.VIDEO, PostType.IMAGE, PostType.TEXT -> {

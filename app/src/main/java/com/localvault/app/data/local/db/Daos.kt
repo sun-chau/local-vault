@@ -476,6 +476,45 @@ interface PostMediaDao {
 }
 
 @Dao
+interface PostLinkDao {
+    @Query("SELECT * FROM post_links WHERE postId = :postId ORDER BY sortOrder ASC, id ASC")
+    fun observeByPost(postId: Long): Flow<List<PostLinkEntity>>
+
+    @Query("SELECT * FROM post_links ORDER BY postId ASC, sortOrder ASC, id ASC")
+    fun observeAll(): Flow<List<PostLinkEntity>>
+
+    @Query("SELECT * FROM post_links WHERE postId = :postId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getByPost(postId: Long): List<PostLinkEntity>
+
+    @Query("SELECT * FROM post_links WHERE postId IN (:postIds) ORDER BY postId ASC, sortOrder ASC, id ASC")
+    suspend fun getByPostIds(postIds: List<Long>): List<PostLinkEntity>
+
+    @Query("SELECT * FROM post_links ORDER BY postId ASC, sortOrder ASC, id ASC")
+    suspend fun getAll(): List<PostLinkEntity>
+
+    @Query(
+        """
+        SELECT p.id AS postId, p.title AS title, c.name AS communityName
+        FROM post_links l
+        INNER JOIN posts p ON p.id = l.postId
+        INNER JOIN communities c ON c.id = p.communityId
+        WHERE l.url = :normalizedUrl
+          AND p.isDraft = 0
+          AND p.deletedAt IS NULL
+          AND (:decoyOnly = 0 OR c.isDecoyVisible = 1)
+        LIMIT 1
+        """,
+    )
+    suspend fun findDuplicateByUrl(normalizedUrl: String, decoyOnly: Boolean): DuplicatePostMatch?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(items: List<PostLinkEntity>)
+
+    @Query("DELETE FROM post_links WHERE postId = :postId")
+    suspend fun deleteByPostId(postId: Long)
+}
+
+@Dao
 interface PostNoteDao {
     @Query("SELECT * FROM post_notes WHERE postId = :postId ORDER BY createdAt ASC, id ASC")
     fun observeByPost(postId: Long): Flow<List<PostNoteEntity>>

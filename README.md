@@ -33,17 +33,17 @@ The merged release manifest declares **only**:
 - **4 Post Types:**
   - `VIDEO`: Dynamic aspect-ratio inline playback (clamped `0.75f–1.77f`), shared live `ExoPlayer` for seamless **Feed ↔ Post Detail ↔ Fullscreen ↔ Back** handoff, persisted resume position & auto-watched at 90%, YouTube-style gestures (live horizontal drag scrub, double-tap ±10s, hold-for-2x), `2.5.dp` hairline progress bar, `48.dp` touch targets, `Loop` / `Auto-Next` / `Off` playback modes, orientation-aware fullscreen player, **offline Media3 Transformer video trimmer & resolution compressor (`Original` / `720p` / `480p`)**, **custom thumbnail frame capture**, and single-file export.
   - `IMAGE`: Single images, animated GIFs/WebPs, and **1-to-N multi-photo carousels** (`HorizontalPager` with `1 / N` counter, dots, pinch/double-tap zoom on detail, `"Save Current Image"`, and `"Save All as ZIP"`).
-  - `LINK`: Auto-prepends `https://`, extracts domain badges, opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
+  - `LINK`: **1-to-N multi-link posts** (`PostLinkEntity`) with optional per-link captions, auto-prepends `https://`, extracts domain badges, stacked clickable domain cards, and opens links externally via `Intent.ACTION_VIEW` with safe-scheme checks.
   - `TEXT`: Lightweight native Compose Markdown renderer with **8-line feed collapse** (`Show more` / `Show less`), zero WebView overhead.
 - **Universal Swipe Mode (`SwipePostsScreen`):** Vertical TikTok/Reels-style pager respecting active community/flair/search filters with quick-filter chips (`All`, `Videos`, `Photos`, `Links/Text`), auto-play/auto-release videos, horizontal carousel swiping, reader cards for links/text, and quick actions.
 - **Rich Markdown & Timestamped Notes:**
-  - Renders `# H1`, `## H2`, `### H3`, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `code` ``, bullet lists (`- `), numbered lists (`1. `), checklists (`- [ ]` / `- [x]`), and clickable `http://` / `https://` links.
-  - Compact horizontal **Markdown Toolbar** (`H`, `B`, `I`, `S`, `</>`, `•`, `1.`, `☑`) appears directly above the keyboard in Create Post and Post Detail.
+  - Renders `# H1`, `## H2`, `### H3`, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `code` ``, **pipe-delimited tables** (bordered Material 3 dark-mode tables with horizontal scroll), **`> ` blockquotes**, bullet lists (`- `), numbered lists (`1. `), checklists (`- [ ]` / `- [x]`), inline **`[Link Text](https://...)` links**, and auto-detected `http://` / `https://` links.
+  - Compact horizontal **Markdown Toolbar** (`H`, `B`, `I`, `S`, `</>`, `>`, `🔗`, `⊞`, `•`, `1.`, `☑`) appears directly above the keyboard in Create/Edit Post and Post Detail.
   - Pin personal notes to exact video playback timestamps (`[01:23]`) to seek on tap, with **1-level nested replies**.
 - **Drafts & Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`):**
   - Save unfinished posts as drafts (excluded from feeds/counts/duplicate checks) with a **Save Draft / Discard / Cancel** prompt on Back and a **Drafts** selector at the top of Create Post.
   - Lightweight translucent `ShareReceiverActivity` supports write-only Quick-Save for `text/plain`, `video/*`, and single/multiple `image/*` (with a toggle for `"1 multi-photo post"` vs `"separate posts"`), plus optional `"Delete original file after saving"`.
-- **Bulk Multi-Select & Grid Browsing:** Long-press any card in Home, Community Detail, or Saved to enter selection mode with **Select All**, **Move to Community**, **Change Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** (with full disk cleanup). Switch between classic list cards and a **2-column thumbnail grid** in Community Detail and Saved.
+- **Bulk Multi-Select & Masonry Grid Browsing:** Long-press any card in Home, Community Detail, or Saved to enter selection mode with **Select All**, **Move to Community**, **Change Flair**, **Mark Watched / Unwatched**, **Bookmark / Remove Bookmark**, and **Delete Selected** (with full disk cleanup). Switch between classic list cards and a **staggered Pinterest-style 2-column masonry grid** preserving natural aspect ratios in Community Detail and Saved.
 - **Security & Disguise:**
   - 4–6 digit PIN + Biometric unlock with configurable auto-lock timeout, **One-Tap Panic Lock**, optional **Instant Lock on Screen Off** (`ACTION_SCREEN_OFF`), and a persistent **30-second cooldown after 5 consecutive wrong PIN attempts**.
   - **Decoy / Guest PIN Mode:** Separate same-length PIN showing only communities flagged `isDecoyVisible = true` while hiding decoy/backup controls in Settings.
@@ -52,7 +52,15 @@ The merged release manifest declares **only**:
 
 ---
 
-## Version History (v1.0 → v1.6)
+## Version History (v1.0 → v1.6.1)
+
+### v1.6.1 (`versionCode = 8`) — Fullscreen Fix, Markdown Tables, Multi-Link Posts & Masonry Grid
+- **Fullscreen Black Video Frame Fix:** Added `res/layout/vault_player_view.xml` with `app:surface_type="texture_view"`, switched `InlineVideoPlayerBox` and `FullscreenPlayerScreen` to inflate it, and explicitly rebound `TextureView` on fullscreen entry so video frames render immediately alongside audio.
+- **Markdown Tables, Quotes & Inline Links:** Upgraded `MarkdownText` to parse pipe-delimited Markdown tables as bordered, horizontally scrollable Material 3 dark-mode tables, render `> ` blockquotes with left accent bars, and handle clickable inline `[Link Text](https://...)` links across `TEXT` posts, `bodyText` notes, and `PostNote` comments.
+- **Expanded Markdown Toolbar & Edit Box Fix:** Added **Quote (`> `)**, **Link (`🔗`)** (inserts `[Link Text](https://)` and selects `https://`), and **Table (`⊞`)** (inserts a 2x2 table template) buttons. Constrained Body Text (`140–280.dp`) and Notes (`100–220.dp`) in Create/Edit Post with internal scrolling so **Save Changes** stays reachable.
+- **Multi-Link Posts (`PostLinkEntity`):** Added normalized `post_links` table (cascading FK) with `+ Add Another Link` editor and optional per-link captions, stacked clickable domain cards in `PostCard` and `PostDetailScreen`, duplicate URL detection, and full `.zip` Export/Merge/Restore support.
+- **Staggered Masonry Grid View:** Switched `MediaThumbnailGrid` from a uniform grid to `LazyVerticalStaggeredGrid(StaggeredGridCells.Fixed(2))` preserving each photo/video's natural aspect ratio (portrait taller, landscape wider) with duration, `1/N`, and multi-select badges.
+- **Room Migration `8 → 9`:** Added `post_links` table (indexed on `postId` and `url`) migrating existing `LINK` posts (schema exported at `9.json`).
 
 ### v1.6.0 (`versionCode = 7`) — Smart Merge Import, Community Export, Trash & Pinned Communities
 - **Smart `.zip` Import (`Merge` vs. `Replace All`):** Choosing a backup `.zip` now offers **Merge with Existing (Recommended)** or **Replace All (Full Wipe & Restore)**:
@@ -152,6 +160,7 @@ Schemas are exported under [`app/schemas/com.localvault.app.data.local.db.LocalV
 | `v6` | `5 → 6` | `communities.avatarPath`, indexed `posts.isDraft` |
 | `v7` | `6 → 7` | `posts.lastPlaybackPositionMs` |
 | `v8` | `7 → 8` | `communities.isPinned`, indexed `posts.deletedAt` |
+| `v9` | `8 → 9` | New `post_links` table (cascading FK) + single-link backfill |
 
 ---
 
@@ -199,7 +208,7 @@ app/src/main/java/com/localvault/app/
 ```
 Includes unit tests for:
 - `FormatUtilsTest` (4 tests — duration, relative time, formatting, hash/UUID filename filtering)
-- `MarkdownParserTest` (4 tests — headings, bold/italic/strikethrough/code, lists, checklists, links, toolbar helpers)
+- `MarkdownParserTest` (6 tests — headings, bold/italic/strikethrough/code, lists, checklists, tables, quotes, inline `[text](url)` & bare links, toolbar helpers)
 - `PinCryptoTest` (3 tests — PBKDF2 hashing, verification, validation)
 - `UrlMetadataParserTest` (4 tests — `https://` auto-prepend, domain extraction, safe schemes, shared text parsing)
 

@@ -119,6 +119,31 @@ data class PostMediaEntity(
 )
 
 @Entity(
+    tableName = "post_links",
+    foreignKeys = [
+        ForeignKey(
+            entity = PostEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["postId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["postId"]),
+        Index(value = ["url"]),
+    ],
+)
+data class PostLinkEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val postId: Long,
+    val url: String,
+    val domainBadge: String? = null,
+    val caption: String? = null,
+    val sortOrder: Int = 0,
+)
+
+@Entity(
     tableName = "post_notes",
     foreignKeys = [
         ForeignKey(

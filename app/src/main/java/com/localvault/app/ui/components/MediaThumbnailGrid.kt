@@ -1,5 +1,6 @@
 package com.localvault.app.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -17,9 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
@@ -34,7 +35,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,11 +59,13 @@ import com.localvault.app.ui.theme.VaultPrimary
 import com.localvault.app.ui.theme.VaultSurface
 import com.localvault.app.ui.theme.VaultTextPrimary
 import com.localvault.app.ui.theme.VaultTextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Clean 2-column thumbnail grid for fast visual browsing across CommunityDetailScreen and SavedScreen.
- * Shows duration badges on videos, 1/N badges on multi-photo galleries, and supports long-press multi-select.
+ * Staggered Pinterest-style 2-column masonry grid preserving each photo/video's natural aspect ratio,
+ * with duration badges, 1/N multi-photo badges, status badges, and long-press multi-select.
  */
 @Composable
 fun MediaThumbnailGrid(
@@ -72,18 +79,18 @@ fun MediaThumbnailGrid(
     onPostLongClick: (PostCardItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Fixed(2),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalItemSpacing = 8.dp,
     ) {
         items(posts, key = { it.id }) { post ->
             val postMedia = remember(post.id, mediaMap) {
                 effectiveMediaList(post, mediaMap)
             }
-            MediaGridTile(
+            MediaMasonryTile(
                 post = post,
                 mediaItems = postMedia,
                 resolveMediaFile = resolveMediaFile,
@@ -98,7 +105,7 @@ fun MediaThumbnailGrid(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaGridTile(
+private fun MediaMasonryTile(
     post: PostCardItem,
     mediaItems: List<PostMediaEntity>,
     resolveMediaFile: (String?) -> File?,
@@ -108,32 +115,86 @@ private fun MediaGridTile(
     onLongClick: () -> Unit,
 ) {
     val borderColor = if (selectionMode && isSelected) VaultPrimary else VaultBorder.copy(alpha = 0.7f)
+    val imageFile = remember(post.postType, mediaItems, post.localImagePath) {
+        if (post.postType == PostType.IMAGE) {
+            val cover = mediaItems.firstOrNull()
+            resolveMediaFile(cover?.relativePath ?: post.localImagePath)
+        } else {
+            null
+        }
+    }
+    val thumbFile = remember(post.postType, post.thumbnailPath) {
+        if (post.postType == PostType.VIDEO) resolveMediaFile(post.thumbnailPath) else null
+    }
+
+    var naturalAspectRatio by remember(post.id, post.videoWidth, post.videoHeight, imageFile?.absolutePath, thumbFile?.absolutePath) {
+        mutableFloatStateOf(
+            when (post.postType) {
+                PostType.VIDEO -> if (post.videoWidth > 0 && post.videoHeight > 0) {
+                    (post.videoWidth.toFloat() / post.videoHeight.toFloat()).coerceIn(0.60f, 1.85f)
+                } else {
+                    1f
+                }
+                PostType.IMAGE -> 0.9f
+                PostType.LINK -> 1.15f
+                PostType.TEXT -> 1.0f
+            },
+        )
+    }
+
+    // Read image or fallback video thumbnail dimensions asynchronously without decoding full bitmap
+    LaunchedEffect(post.id, post.postType, imageFile?.absolutePath, thumbFile?.absolutePath, post.videoWidth, post.videoHeight) {
+        val fileToMeasure = when {
+            post.postType == PostType.IMAGE -> imageFile
+            post.postType == PostType.VIDEO && (post.videoWidth <= 0 || post.videoHeight <= 0) -> thumbFile
+            else -> null
+        }
+        if (fileToMeasure != null && fileToMeasure.exists()) {
+            val ratio = withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(fileToMeasure.absolutePath, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.55f, 1.85f)
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+            if (ratio != null) {
+                naturalAspectRatio = ratio
+            }
+        }
+    }
+
     Surface(
         color = VaultSurface,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(if (selectionMode && isSelected) 2.dp else 1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.92f)
+            .then(
+                if (post.postType == PostType.VIDEO || post.postType == PostType.IMAGE) {
+                    Modifier.aspectRatio(naturalAspectRatio)
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(10.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             when (post.postType) {
                 PostType.VIDEO -> {
-                    val thumbFile = remember(post.thumbnailPath) {
-                        resolveMediaFile(post.thumbnailPath)
-                    }
                     LocalThumbnailImage(
                         file = thumbFile,
                         contentDescription = post.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    // Play hint icon center
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -153,11 +214,8 @@ private fun MediaGridTile(
 
                 PostType.IMAGE -> {
                     val cover = mediaItems.firstOrNull()
-                    val file = remember(cover?.relativePath, post.localImagePath) {
-                        resolveMediaFile(cover?.relativePath ?: post.localImagePath)
-                    }
                     VaultMediaImage(
-                        file = file,
+                        file = imageFile,
                         mimeType = cover?.mimeType ?: post.mimeType,
                         contentDescription = post.title,
                         contentScale = ContentScale.Crop,
@@ -169,15 +227,15 @@ private fun MediaGridTile(
                 PostType.LINK -> {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = if (selectionMode) 36.dp else 14.dp, bottom = 14.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
                             contentDescription = null,
                             tint = VaultPrimary,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -205,15 +263,15 @@ private fun MediaGridTile(
                 PostType.TEXT -> {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = if (selectionMode) 36.dp else 12.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.Top,
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Article,
                             contentDescription = null,
                             tint = VaultTextSecondary,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                         if (post.title.isNotBlank()) {
                             Spacer(modifier = Modifier.height(6.dp))
@@ -231,7 +289,7 @@ private fun MediaGridTile(
                                 text = post.bodyText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = VaultTextSecondary,
-                                maxLines = 4,
+                                maxLines = 6,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

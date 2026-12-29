@@ -53,6 +53,7 @@ import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.FlairEntity
 import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.local.db.SortOrder
@@ -110,6 +111,9 @@ class SavedViewModel(
     val mediaMap: StateFlow<Map<Long, List<PostMediaEntity>>> = repository.observeAllPostMediaMap()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    val linksMap: StateFlow<Map<Long, List<PostLinkEntity>>> = repository.observeAllPostLinksMap()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     val communities: StateFlow<List<CommunityEntity>> = repository.observeCommunities()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -118,6 +122,9 @@ class SavedViewModel(
 
     fun effectiveMediaList(post: PostCardItem, map: Map<Long, List<PostMediaEntity>>): List<PostMediaEntity> =
         repository.effectiveMediaList(post, map)
+
+    fun effectiveLinksList(post: PostCardItem, map: Map<Long, List<PostLinkEntity>>): List<PostLinkEntity> =
+        repository.effectiveLinksList(post, map)
 
     fun setOnlyUnwatched(onlyUnwatched: Boolean) {
         _onlyUnwatched.value = onlyUnwatched
@@ -187,6 +194,7 @@ fun SavedScreen(
     val posts by viewModel.posts.collectAsState()
     val allUnwatchedPosts by viewModel.allUnwatchedPosts.collectAsState()
     val mediaMap by viewModel.mediaMap.collectAsState()
+    val linksMap by viewModel.linksMap.collectAsState()
     val communities by viewModel.communities.collectAsState()
     val flairs by viewModel.flairs.collectAsState()
     var pendingDelete by remember { mutableStateOf<PostCardItem?>(null) }
@@ -387,6 +395,9 @@ fun SavedScreen(
                         val postMedia = remember(post.id, mediaMap) {
                             viewModel.effectiveMediaList(post, mediaMap)
                         }
+                        val postLinks = remember(post.id, linksMap) {
+                            viewModel.effectiveLinksList(post, linksMap)
+                        }
                         PostCard(
                             post = post,
                             videoFile = if (post.postType == PostType.VIDEO) {
@@ -400,6 +411,7 @@ fun SavedScreen(
                                 null
                             },
                             mediaItems = postMedia,
+                            links = postLinks,
                             resolveMediaFile = viewModel::resolveMediaFile,
                             videoController = videoController,
                             playbackState = playbackState,

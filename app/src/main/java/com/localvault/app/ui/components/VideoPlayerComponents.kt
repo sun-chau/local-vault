@@ -3,6 +3,7 @@ package com.localvault.app.ui.components
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -62,6 +63,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.localvault.app.R
 import com.localvault.app.data.local.db.PlaybackMode
 import com.localvault.app.data.storage.FormatUtils
 import com.localvault.app.ui.theme.VaultPrimary
@@ -505,7 +507,7 @@ fun InlineVideoPlayerBox(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (LayoutInflater.from(ctx).inflate(R.layout.vault_player_view, null, false) as PlayerView).apply {
                         useController = false
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         resizeMode = if (useDynamicAspect) {

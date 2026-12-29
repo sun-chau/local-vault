@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.storage.FormatUtils
@@ -90,6 +91,7 @@ fun PostCard(
     videoFile: File?,
     thumbnailFile: File?,
     mediaItems: List<PostMediaEntity>,
+    links: List<PostLinkEntity> = emptyList(),
     resolveMediaFile: (String?) -> File?,
     videoController: FeedVideoController,
     playbackState: FeedPlaybackState,
@@ -292,83 +294,112 @@ fun PostCard(
                 }
 
                 PostType.LINK -> {
+                    val effectiveLinks = remember(post.id, links, post.url, post.domainBadge) {
+                        if (links.isNotEmpty()) {
+                            links
+                        } else if (!post.url.isNullOrBlank()) {
+                            listOf(
+                                PostLinkEntity(
+                                    id = -post.id,
+                                    postId = post.id,
+                                    url = post.url,
+                                    domainBadge = post.domainBadge ?: UrlMetadataParser.extractDomain(post.url),
+                                    caption = null,
+                                    sortOrder = 0,
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
                     Spacer(modifier = Modifier.height(7.dp))
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                val targetUrl = post.url
-                                if (!UrlMetadataParser.isSafeHttpUrl(targetUrl)) {
-                                    Toast.makeText(context, "Invalid link URL.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
-                                    runCatching { context.startActivity(intent) }
-                                        .onFailure {
-                                            Toast.makeText(
-                                                context,
-                                                "No browser app found to open link.",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                }
-                            },
-                        color = VaultSurface,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, VaultBorder.copy(alpha = 0.8f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        effectiveLinks.forEach { linkItem ->
+                            Surface(
                                 modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(VaultPrimary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val targetUrl = linkItem.url
+                                        if (!UrlMetadataParser.isSafeHttpUrl(targetUrl)) {
+                                            Toast.makeText(context, "Invalid link URL.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                                            runCatching { context.startActivity(intent) }
+                                                .onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "No browser app found to open link.",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                        }
+                                    },
+                                color = VaultSurface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, VaultBorder.copy(alpha = 0.8f)),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Link,
-                                    contentDescription = null,
-                                    tint = VaultPrimary,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = post.domainBadge ?: "External link",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        color = VaultPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!post.url.isNullOrBlank()) {
-                                    Text(
-                                        text = post.url,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VaultTextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(VaultPrimary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Link,
+                                            contentDescription = null,
+                                            tint = VaultPrimary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = linkItem.domainBadge ?: "External link",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                color = VaultPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!linkItem.caption.isNullOrBlank()) {
+                                            Text(
+                                                text = linkItem.caption,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = VaultTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = linkItem.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VaultTextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open link",
+                                        tint = VaultTextSecondary,
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = "Open link",
-                                tint = VaultTextSecondary,
-                                modifier = Modifier.size(17.dp),
-                            )
                         }
                     }
                     if (!post.bodyText.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
+                        MarkdownText(
                             text = post.bodyText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = VaultTextSecondary,

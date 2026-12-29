@@ -96,6 +96,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.PostCardItem
+import com.localvault.app.data.local.db.PostLinkEntity
 import com.localvault.app.data.local.db.PostMediaEntity
 import com.localvault.app.data.local.db.PostNoteEntity
 import com.localvault.app.data.local.db.PostType
@@ -140,6 +141,9 @@ class PostDetailViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val mediaItems: StateFlow<List<PostMediaEntity>> = repository.observePostMedia(postId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val links: StateFlow<List<PostLinkEntity>> = repository.observePostLinks(postId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val notes: StateFlow<List<PostNoteEntity>> = repository.observeNotes(postId)
@@ -202,6 +206,7 @@ fun PostDetailScreen(
 
     val post by viewModel.post.collectAsState()
     val mediaItems by viewModel.mediaItems.collectAsState()
+    val links by viewModel.links.collectAsState()
     val notes by viewModel.notes.collectAsState()
 
     val effectiveMedia = remember(post, mediaItems) {
@@ -704,48 +709,75 @@ fun PostDetailScreen(
                     }
 
                     PostType.LINK -> {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val url = currentPost.url
-                                    if (UrlMetadataParser.isSafeHttpUrl(url)) {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                        }.onFailure {
-                                            Toast.makeText(context, "No browser app found.", Toast.LENGTH_SHORT).show()
+                        val effectiveLinks = remember(currentPost.id, links, currentPost.url, currentPost.domainBadge) {
+                            if (links.isNotEmpty()) {
+                                links
+                            } else if (!currentPost.url.isNullOrBlank()) {
+                                listOf(
+                                    PostLinkEntity(
+                                        id = -currentPost.id,
+                                        postId = currentPost.id,
+                                        url = currentPost.url,
+                                        domainBadge = currentPost.domainBadge ?: UrlMetadataParser.extractDomain(currentPost.url),
+                                        caption = null,
+                                        sortOrder = 0,
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            effectiveLinks.forEach { linkItem ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val url = linkItem.url
+                                            if (UrlMetadataParser.isSafeHttpUrl(url)) {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                }.onFailure {
+                                                    Toast.makeText(context, "No browser app found.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                    color = VaultSurfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, VaultBorder),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, tint = VaultPrimary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = linkItem.domainBadge ?: "External link",
+                                                style = MaterialTheme.typography.titleSmall.copy(color = VaultPrimary),
+                                            )
+                                            if (!linkItem.caption.isNullOrBlank()) {
+                                                Text(
+                                                    text = linkItem.caption,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = VaultTextPrimary,
+                                                )
+                                            }
+                                            Text(
+                                                text = linkItem.url,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VaultTextMuted,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                    }
-                                },
-                            color = VaultSurfaceVariant,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, VaultBorder),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Rounded.Link, contentDescription = null, tint = VaultPrimary)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = currentPost.domainBadge ?: "External link",
-                                        style = MaterialTheme.typography.titleSmall.copy(color = VaultPrimary),
-                                    )
-                                    if (!currentPost.url.isNullOrBlank()) {
-                                        Text(
-                                            text = currentPost.url,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = VaultTextMuted,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open", tint = VaultTextSecondary)
                                     }
                                 }
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open", tint = VaultTextSecondary)
                             }
                         }
                         if (!currentPost.bodyText.isNullOrBlank()) {

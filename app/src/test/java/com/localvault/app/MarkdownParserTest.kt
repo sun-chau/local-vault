@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import com.localvault.app.ui.components.MarkdownAction
+import com.localvault.app.ui.components.MarkdownBlock
 import com.localvault.app.ui.components.MarkdownFormatter
 import com.localvault.app.ui.components.applyMarkdownAction
 import org.junit.Assert.assertEquals
@@ -86,5 +87,43 @@ class MarkdownParserTest {
         assertEquals("### Header", h3.text)
         val cleared = applyMarkdownAction(h3, MarkdownAction.HEADING)
         assertEquals("Header", cleared.text)
+    }
+
+    @Test
+    fun `parses markdown tables quotes and inline markdown links`() {
+        val raw = """
+            > Quoted line
+            | Col 1 | Col 2 |
+            | :--- | :--- |
+            | Val A | Val B |
+            See [Docs](https://example.com/guide)
+        """.trimIndent()
+        val blocks = MarkdownFormatter.parseBlocks(raw)
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.QuoteBlock)
+        val table = blocks[1] as MarkdownBlock.TableBlock
+        assertEquals(listOf("Col 1", "Col 2"), table.headers)
+        assertEquals(listOf(listOf("Val A", "Val B")), table.rows)
+
+        val inline = MarkdownFormatter.toAnnotatedString("See [Docs](https://example.com/guide)")
+        assertEquals("See Docs", inline.text)
+        val links = inline.getLinkAnnotations(0, inline.length)
+        assertEquals(1, links.size)
+        assertEquals("https://example.com/guide", (links.first().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
+    }
+
+    @Test
+    fun `toolbar inserts quote link with selected url and table template`() {
+        val quoted = applyMarkdownAction(TextFieldValue("Note", TextRange(4)), MarkdownAction.QUOTE)
+        assertEquals("> Note", quoted.text)
+
+        val linked = applyMarkdownAction(TextFieldValue("Read", TextRange(0, 4)), MarkdownAction.LINK)
+        assertEquals("[Read](https://)", linked.text)
+        assertEquals("https://", linked.text.substring(linked.selection.start, linked.selection.end))
+
+        val tabled = applyMarkdownAction(TextFieldValue("Intro", TextRange(5)), MarkdownAction.TABLE)
+        assertTrue(tabled.text.contains("| Column 1 | Column 2 |"))
+        assertTrue(tabled.text.contains("| :--- | :--- |"))
+        assertTrue(tabled.text.contains("| Value 1 | Value 2 |"))
     }
 }

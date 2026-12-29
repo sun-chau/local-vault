@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FlairEntity::class,
         PostEntity::class,
         PostMediaEntity::class,
+        PostLinkEntity::class,
         PostNoteEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -25,6 +26,7 @@ abstract class LocalVaultDatabase : RoomDatabase() {
     abstract fun flairDao(): FlairDao
     abstract fun postDao(): PostDao
     abstract fun postMediaDao(): PostMediaDao
+    abstract fun postLinkDao(): PostLinkDao
     abstract fun postNoteDao(): PostNoteDao
 
     companion object {
@@ -130,6 +132,34 @@ abstract class LocalVaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `post_links` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `postId` INTEGER NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `domainBadge` TEXT,
+                        `caption` TEXT,
+                        `sortOrder` INTEGER NOT NULL,
+                        FOREIGN KEY(`postId`) REFERENCES `posts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_post_links_postId` ON `post_links` (`postId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_post_links_url` ON `post_links` (`url`)")
+                db.execSQL(
+                    """
+                    INSERT INTO `post_links` (`postId`, `url`, `domainBadge`, `caption`, `sortOrder`)
+                    SELECT `id`, `url`, `domainBadge`, NULL, 0
+                    FROM `posts`
+                    WHERE `postType` = 'LINK' AND `url` IS NOT NULL AND `url` != ''
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): LocalVaultDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -144,6 +174,7 @@ abstract class LocalVaultDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .addCallback(
                     object : Callback() {

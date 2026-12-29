@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Drafts
@@ -89,6 +91,7 @@ import androidx.lifecycle.viewModelScope
 import com.localvault.app.data.local.db.CommunityEntity
 import com.localvault.app.data.local.db.DuplicatePostMatch
 import com.localvault.app.data.local.db.FlairEntity
+import com.localvault.app.data.local.db.LinkDraftInput
 import com.localvault.app.data.local.db.PostCardItem
 import com.localvault.app.data.local.db.PostType
 import com.localvault.app.data.repository.VaultRepository
@@ -170,6 +173,9 @@ class CreatePostViewModel(
     private val _url = MutableStateFlow("")
     val url: StateFlow<String> = _url.asStateFlow()
 
+    private val _linkItems = MutableStateFlow(listOf(LinkDraftInput("")))
+    val linkItems: StateFlow<List<LinkDraftInput>> = _linkItems.asStateFlow()
+
     private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
     val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
 
@@ -211,6 +217,16 @@ class CreatePostViewModel(
                     val body = existing.bodyText.orEmpty()
                     _bodyTextValue.value = TextFieldValue(body, TextRange(body.length))
                     _url.value = existing.url.orEmpty()
+                    if (existing.postType == PostType.LINK) {
+                        val savedLinks = repository.getPostLinks(editPostId)
+                        _linkItems.value = if (savedLinks.isNotEmpty()) {
+                            savedLinks.map { LinkDraftInput(url = it.url, caption = it.caption.orEmpty()) }
+                        } else if (!existing.url.isNullOrBlank()) {
+                            listOf(LinkDraftInput(url = existing.url, caption = ""))
+                        } else {
+                            listOf(LinkDraftInput(""))
+                        }
+                    }
                     initialSnapshotTitle = existing.title
                     initialSnapshotBody = body
                     initialSnapshotUrl = existing.url.orEmpty()
@@ -227,7 +243,8 @@ class CreatePostViewModel(
         if (hasNewMedia) return true
         val titleChanged = _title.value != initialSnapshotTitle && _title.value.isNotBlank()
         val bodyChanged = _bodyTextValue.value.text != initialSnapshotBody && _bodyTextValue.value.text.isNotBlank()
-        val urlChanged = _url.value != initialSnapshotUrl && _url.value.isNotBlank()
+        val urlChanged = (_url.value != initialSnapshotUrl && _url.value.isNotBlank()) ||
+            _linkItems.value.any { it.url.isNotBlank() || it.caption.isNotBlank() }
         if (_activeDraftId.value != null) {
             return _title.value != initialSnapshotTitle ||
                 _bodyTextValue.value.text != initialSnapshotBody ||
@@ -269,6 +286,7 @@ class CreatePostViewModel(
         _title.value = ""
         _bodyTextValue.value = TextFieldValue("")
         _url.value = ""
+        _linkItems.value = listOf(LinkDraftInput(""))
         _selectedVideoUri.value = null
         _selectedVideoName.value = null
         _selectedImageUris.value = emptyList()
@@ -320,6 +338,37 @@ class CreatePostViewModel(
     fun setUrl(value: String) {
         _url.value = value
         _errorMessage.value = null
+    }
+
+    fun addLinkItem() {
+        _linkItems.value = _linkItems.value + LinkDraftInput("")
+    }
+
+    fun updateLinkUrl(index: Int, newUrl: String) {
+        val current = _linkItems.value.toMutableList()
+        if (index in current.indices) {
+            current[index] = current[index].copy(url = newUrl)
+            _linkItems.value = current
+            _url.value = current.firstOrNull { it.url.isNotBlank() }?.url.orEmpty()
+            _errorMessage.value = null
+        }
+    }
+
+    fun updateLinkCaption(index: Int, newCaption: String) {
+        val current = _linkItems.value.toMutableList()
+        if (index in current.indices) {
+            current[index] = current[index].copy(caption = newCaption)
+            _linkItems.value = current
+        }
+    }
+
+    fun removeLinkItem(index: Int) {
+        val current = _linkItems.value.toMutableList()
+        if (current.size > 1 && index in current.indices) {
+            current.removeAt(index)
+            _linkItems.value = current
+            _url.value = current.firstOrNull { it.url.isNotBlank() }?.url.orEmpty()
+        }
     }
 
     fun setSelectedVideo(uri: Uri?) {
@@ -414,7 +463,9 @@ class CreatePostViewModel(
                 // Duplicate detection (only for new posts unless user explicitly confirmed "Save anyway")
                 if (editPostId == null && !allowDuplicate) {
                     val duplicate = when (_postType.value) {
-                        PostType.LINK -> repository.findDuplicateByUrl(_url.value)
+                        PostType.LINK -> repository.findDuplicateByUrls(
+                            _linkItems.value.map { it.url }.filter { it.isNotBlank() },
+                        )
                         PostType.VIDEO -> _selectedVideoUri.value?.let { repository.findDuplicateByUriHash(it) }
                         PostType.IMAGE -> {
                             val uris = _selectedImageUris.value.map { it.first }
@@ -438,6 +489,7 @@ class CreatePostViewModel(
                         title = cleanTitle,
                         bodyText = bodyText,
                         rawUrl = _url.value,
+                        links = if (_postType.value == PostType.LINK) _linkItems.value else null,
                     )
                     onSaved("Post updated")
                 } else if (currentDraftId != null) {
@@ -497,14 +549,15 @@ class CreatePostViewModel(
                         }
 
                         PostType.LINK -> {
-                            repository.createLinkPost(
+                            repository.createMultiLinkPost(
                                 communityId = communityId,
                                 flairId = _selectedFlairId.value,
                                 title = cleanTitle,
-                                rawUrl = _url.value,
+                                links = _linkItems.value,
                                 bodyText = bodyText,
                             )
-                            onSaved("Link saved to vault.")
+                            val count = _linkItems.value.count { it.url.isNotBlank() }
+                            onSaved(if (count > 1) "Saved $count links to vault." else "Link saved to vault.")
                         }
 
                         PostType.TEXT -> {
@@ -546,6 +599,7 @@ fun CreatePostScreen(
     val title by viewModel.title.collectAsState()
     val bodyTextValue by viewModel.bodyTextValue.collectAsState()
     val url by viewModel.url.collectAsState()
+    val linkItems by viewModel.linkItems.collectAsState()
     val videoUri by viewModel.selectedVideoUri.collectAsState()
     val videoName by viewModel.selectedVideoName.collectAsState()
     val selectedImages by viewModel.selectedImageUris.collectAsState()
@@ -914,8 +968,10 @@ fun CreatePostScreen(
                         onValueChange = viewModel::setBodyTextValue,
                         label = { Text("Notes (optional, Markdown supported)") },
                         minLines = 3,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 200,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 100.dp, max = 220.dp),
                         onFocusChanged = { isBodyFocused = it },
                     )
                 }
@@ -1030,54 +1086,110 @@ fun CreatePostScreen(
                         onValueChange = viewModel::setBodyTextValue,
                         label = { Text("Notes (optional, Markdown supported)") },
                         minLines = 3,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 200,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 100.dp, max = 220.dp),
                         onFocusChanged = { isBodyFocused = it },
                     )
                 }
 
                 PostType.LINK -> {
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = viewModel::setUrl,
-                        label = { Text("URL *") },
-                        placeholder = { Text("google.com or https://example.com") },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false,
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val normalizedPreview = UrlMetadataParser.normalizeUrl(url)
-                    val previewDomain = UrlMetadataParser.extractDomain(url)
-                    if (!previewDomain.isNullOrBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Domain badge: $previewDomain",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VaultPrimary,
-                            )
-                            val rawTrimmed = url.trim()
-                            if (normalizedPreview != null &&
-                                !rawTrimmed.startsWith("http://", ignoreCase = true) &&
-                                !rawTrimmed.startsWith("https://", ignoreCase = true)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        linkItems.forEachIndexed { index, item ->
+                            Surface(
+                                color = VaultSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, VaultBorder),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = "Will save as: $normalizedPreview",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = VaultTextMuted,
-                                )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (linkItems.size > 1) "Link ${index + 1}" else "Link",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VaultTextSecondary,
+                                        )
+                                        if (linkItems.size > 1) {
+                                            IconButton(
+                                                onClick = { viewModel.removeLinkItem(index) },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove link",
+                                                    tint = VaultError,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = item.url,
+                                        onValueChange = { viewModel.updateLinkUrl(index, it) },
+                                        label = { Text(if (index == 0) "URL *" else "URL") },
+                                        placeholder = { Text("google.com or https://example.com") },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Uri,
+                                            autoCorrectEnabled = false,
+                                        ),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    val normalizedPreview = UrlMetadataParser.normalizeUrl(item.url)
+                                    val previewDomain = UrlMetadataParser.extractDomain(item.url)
+                                    if (!previewDomain.isNullOrBlank()) {
+                                        Text(
+                                            text = if (normalizedPreview != null &&
+                                                !item.url.trim().startsWith("http://", ignoreCase = true) &&
+                                                !item.url.trim().startsWith("https://", ignoreCase = true)
+                                            ) {
+                                                "Domain badge: $previewDomain • Will save as: $normalizedPreview"
+                                            } else {
+                                                "Domain badge: $previewDomain"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VaultPrimary,
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = item.caption,
+                                        onValueChange = { viewModel.updateLinkCaption(index, it) },
+                                        label = { Text("Caption (optional)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
+
+                        OutlinedButton(
+                            onClick = viewModel::addLinkItem,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add Another Link")
+                        }
                     }
+
                     MarkdownOutlinedTextField(
                         value = bodyTextValue,
                         onValueChange = viewModel::setBodyTextValue,
                         label = { Text("Notes (optional, Markdown supported)") },
                         minLines = 3,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 200,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 100.dp, max = 220.dp),
                         onFocusChanged = { isBodyFocused = it },
                     )
                 }
@@ -1088,8 +1200,10 @@ fun CreatePostScreen(
                         onValueChange = viewModel::setBodyTextValue,
                         label = { Text("Body Text (Markdown supported)") },
                         minLines = 5,
-                        maxLines = 18,
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 500,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 280.dp),
                         onFocusChanged = { isBodyFocused = it },
                     )
                 }

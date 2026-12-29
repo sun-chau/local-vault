@@ -92,3 +92,8 @@ data class PostMediaPathPair(
     val postId: Long,
     val relativePath: String,
 )
+
+data class LinkDraftInput(
+    val url: String,
+    val caption: String = "",
+)
